@@ -82,6 +82,13 @@ test('cookie authorization, CSRF, session expiry, rate limit and HTML fallback',
   assert.doesNotMatch(cookieHeader, /Max-Age/i);
   const cookie = cookieHeader.split(';')[0];
   assert.equal((await request('/api/dashboard', { headers: { cookie } })).status, 200);
+  const setSettings = (settings: object) => request('/api/settings', {
+    method: 'PUT',
+    headers: { origin, cookie, 'Content-Type': 'application/json', 'X-Requested-With': 'OXINVO' },
+    body: JSON.stringify(settings),
+  });
+  assert.equal((await setSettings({ watchlist: 'BTCUSDT' })).status, 400);
+  assert.equal((await setSettings({ riskLevel: 'Aşağı', watchlist: ['BTCUSDT'] })).status, 200);
   assert.equal((await request('/api/market/demo/status', { headers: { cookie } })).status, 200);
   assert.match((await request('/api/signals/export/csv', { headers: { cookie } })).headers.get('content-type') ?? '', /csv/);
   assert.equal((await request('/paper')).status, 200);

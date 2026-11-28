@@ -1,11 +1,11 @@
 # Deployment
 
-The previous Vercel production build failed at npm ci because the replaced source lacked package-lock.json. This revision restores the lockfile and configures Vercel to run npm ci and publish the Vite dist directory.
+Vercel successfully installed the committed dependencies with npm ci and built the Vite frontend. Production deployment for commit d180684a8a0517d317b8e927ffb3e0697a3e25ec reached READY. The build fixed the previous missing-lockfile error.
 
-- Vercel project: oxinvotrading
-- Frontend domain: https://oxinvo.com
-- API upstream: https://api.oxinvo.com
-- Deployment status and build logs: [Vercel project](https://vercel.com/sulduzliyev100-2120s-projects/oxinvotrading)
-- Health endpoint: /api/health
+- [Production domain](https://oxinvo.com)
+- [Verified deployment and logs](https://vercel.com/sulduzliyev100-2120s-projects/oxinvotrading/J6DppRN8shbYSGjC2e3mbYvjWcKk)
+- [API upstream health](https://api.oxinvo.com/api/health)
 
-Deploy and verify the Vite frontend separately from the local Windows worker. Production administrator login depends on a running local worker, a valid Cloudflare route and successful cookie forwarding through Vercel. Confirm all three before marking production login healthy.
+The custom domain served the login page over HTTPS. The /paper deep link loaded the same application and showed the expected login gate. The sign-in form fit a 390-pixel viewport without horizontal overflow.
+
+The public API upstream closed the connection and the production app displayed Backend Offline. Live admin login, dashboard access and worker integrations remain unverified until a Windows process and Cloudflare tunnel are online. The environment audit found legacy Vercel VITE_API_BASE_URL and Neon variables. This frontend consumes neither. No remote variables were deleted.

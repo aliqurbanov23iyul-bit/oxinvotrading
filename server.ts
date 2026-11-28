@@ -40,7 +40,7 @@ import { telegramService } from './server/telegramService';
 import { aiEngine } from './server/aiEngine';
 import { scheduler } from './server/scheduler';
 import type { PaperMode } from './shared/types';
-import { parseSymbol, parseTimeframe } from './server/requestValidation';
+import { parseSettings, parseSymbol, parseTimeframe } from './server/requestValidation';
 
 export async function createApp(isProd = true) {
   validateAuthConfiguration();
@@ -454,7 +454,13 @@ export async function createApp(isProd = true) {
   });
 
   app.put('/api/settings', (req, res) => {
-    const updated = saveSettings(req.body || {});
+    let payload;
+    try {
+      payload = parseSettings(req.body);
+    } catch (error) {
+      return res.status(400).json({ error: error instanceof Error ? error.message : 'Ayarlar yanlışdır.' });
+    }
+    const updated = saveSettings(payload);
     scheduler.reloadIntervals();
     writeSystemLog('INFO', 'Settings', 'Sistem ayarları yeniləndi.');
     res.json({ ok: true, settings: updated });
