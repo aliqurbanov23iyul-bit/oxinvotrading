@@ -53,7 +53,14 @@ export async function createApp(isProd = true) {
     next();
   }, protectMutation);
 
-  app.get('/api/health', (_req, res) => res.json({ status: 'online' }));
+  app.get('/api/health', (_req, res) => {
+    try {
+      db.prepare('SELECT COUNT(*) FROM settings').get();
+      res.json({ status: 'online' });
+    } catch {
+      res.status(503).json({ status: 'offline' });
+    }
+  });
   app.get('/api/auth/status', (req, res) => {
     const session = verifySessionToken(extractSessionToken(req));
     res.json({ authenticated: Boolean(session), username: session?.username ?? null });

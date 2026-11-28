@@ -1,6 +1,6 @@
 # Environment variables
 
-The frontend sends same-origin /api requests and needs no project secrets. Vercel forwards those requests to https://api.oxinvo.com. The backend reads only the local .env. Keep it outside commits.
+The frontend sends same-origin /api requests. The Vercel request proxy uses the production API_UPSTREAM_URL variable, set to https://api.oxinvo.com. Its browser-facing responses are never cached and its upstream must use HTTPS. The Windows backend reads the local .env. Keep it outside commits.
 
 | Variable | Environment | Purpose |
 | --- | --- | --- |
