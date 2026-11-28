@@ -519,7 +519,10 @@ async function startServer() {
     console.error('OXINVO could not start:', error.message);
     process.exit(1);
   });
+  let shuttingDown = false;
   const shutdown = () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
     scheduler.stopBot();
     server.close(() => {
       scheduler.releaseLock();
@@ -528,6 +531,10 @@ async function startServer() {
   };
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);
+  process.on('disconnect', shutdown);
+  process.on('message', (message) => {
+    if (message === 'oxinvo:shutdown') shutdown();
+  });
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {

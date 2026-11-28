@@ -64,6 +64,9 @@ test('cookie authorization, CSRF, session expiry, rate limit and HTML fallback',
     app(req, res);
   });
   assert.equal((await request('/api/dashboard')).status, 401);
+  const health = await request('/api/health');
+  assert.equal(health.status, 200);
+  assert.deepEqual(await health.json(), { status: 'online' });
   assert.equal((await request('/api/settings', { headers: { authorization: 'Bearer fake' } })).status, 401);
   const post = (operation: string, body: object, browserOrigin = origin, cookie = '') => request('/api/auth/' + operation, {
     method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'OXINVO', origin: browserOrigin, cookie },

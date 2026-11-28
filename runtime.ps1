@@ -2,56 +2,109 @@ param([ValidateSet('Install','InstallAtBoot','Start','Stop','Restart','Status','
 $ErrorActionPreference = 'Stop'
 Set-Location -LiteralPath $PSScriptRoot
 $taskName = 'OXINVO-Trading'
-if ($Action -eq 'Run') {
-    $runtimeDir = Join-Path $PSScriptRoot 'data'
-    New-Item -ItemType Directory -Path $runtimeDir -Force | Out-Null
-    $node = (Get-Command node.exe).Source
-    & $node --input-type=module -e "import.meta.resolve('tsx')"
-    if ($LASTEXITCODE -ne 0) { throw 'Run setup.bat before starting the scheduled task.' }
-    $env:NODE_ENV = 'production'
-    Push-Location -LiteralPath $PSScriptRoot
-    try {
-        & $node --import tsx server.ts --prod >> (Join-Path $runtimeDir 'runtime.log') 2>&1
-        exit $LASTEXITCODE
-    } finally {
-        Pop-Location
-    }
-}
-if ($Action -in 'Install','InstallAtBoot') {
-    $identity = [Security.Principal.WindowsIdentity]::GetCurrent().Name
-    $hostPowerShell = (Get-Command powershell.exe).Source
-    $scriptPath = Join-Path $PSScriptRoot 'runtime.ps1'
-    $taskAction = New-ScheduledTaskAction -Execute $hostPowerShell -Argument ('-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "{0}" Run' -f $scriptPath) -WorkingDirectory $PSScriptRoot
-    $trigger = New-ScheduledTaskTrigger -AtLogOn -User $identity
-    $settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable
-    $principal = New-ScheduledTaskPrincipal -UserId $identity -LogonType Interactive -RunLevel Limited
+$data = Join-Path $PSScriptRoot 'data'
+$lease = Join-Path $data 'runtime-supervisor.json'
+$supervisor = Join-Path $PSScriptRoot 'runtime-supervisor.cjs'
 
-    if ($Action -eq 'InstallAtBoot') {
+function Find-Task {
+    try { Get-ScheduledTask -TaskName $taskName -ErrorAction Stop } catch { $null }
+}
+
+function Install-Task([bool]$AtBoot) {
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+    $node = (Get-Command node.exe).Source
+    $taskAction = New-ScheduledTaskAction -Execute $node -Argument ('"{0}"' -f $supervisor) -WorkingDirectory $PSScriptRoot
+    $settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable
+    if ($AtBoot) {
         $credential = Get-Credential -UserName $identity -Message 'Windows account password for OXINVO to run before sign-in'
         if (!$credential) { throw 'Task registration cancelled.' }
-        $trigger = New-ScheduledTaskTrigger -AtStartup
-        Register-ScheduledTask -TaskName $taskName -Action $taskAction -Trigger $trigger -Settings $settings -User $credential.UserName -Password ($credential.GetNetworkCredential().Password) -RunLevel Limited -Force | Out-Null
+        Register-ScheduledTask -TaskName $taskName -Action $taskAction -Trigger (New-ScheduledTaskTrigger -AtStartup) -Settings $settings -User $credential.UserName -Password ($credential.GetNetworkCredential().Password) -RunLevel Limited -Force | Out-Null
     } else {
-        Register-ScheduledTask -TaskName $taskName -Action $taskAction -Trigger $trigger -Settings $settings -Principal $principal -Force | Out-Null
+        $principal = New-ScheduledTaskPrincipal -UserId $identity -LogonType Interactive -RunLevel Limited
+        Register-ScheduledTask -TaskName $taskName -Action $taskAction -Trigger (New-ScheduledTaskTrigger -AtLogOn -User $identity) -Settings $settings -Principal $principal -Force | Out-Null
     }
     Write-Output 'OXINVO scheduled task registered.'
+}
+
+function Install-StartupFallback {
+    $startup = [Environment]::GetFolderPath('Startup')
+    if (!$startup) { throw 'The Windows Startup folder is unavailable.' }
+    $launcher = Join-Path $startup 'OXINVO-Trading.vbs'
+    $node = (Get-Command node.exe).Source
+    $vbs = 'CreateObject("WScript.Shell").Run """' + $node + '"" ""' + $supervisor + '""", 0, False'
+    [IO.File]::WriteAllText($launcher, $vbs, [Text.Encoding]::Unicode)
+    Write-Output 'OXINVO will start after this Windows user signs in.'
+}
+
+function Get-Supervisor {
+    if (!(Test-Path -LiteralPath $lease)) { return }
+    try {
+        $record = Get-Content -LiteralPath $lease -Raw | ConvertFrom-Json
+        if ($record.nonce -notmatch '^[0-9a-f-]{36}$' -or !$record.pid) { return }
+        if (Get-Process -Id $record.pid -ErrorAction SilentlyContinue) { $record }
+    } catch { return }
+}
+
+if ($Action -eq 'Run') {
+    & (Get-Command node.exe).Source $supervisor
+    exit $LASTEXITCODE
+}
+if ($Action -in 'Install','InstallAtBoot') {
+    try {
+        if ($Action -eq 'InstallAtBoot' -or !(Find-Task)) { Install-Task ($Action -eq 'InstallAtBoot') }
+        else { Write-Output 'OXINVO scheduled task is already registered.' }
+    } catch {
+        if ($Action -eq 'InstallAtBoot') { throw }
+        Write-Warning "Scheduled Task unavailable: $($_.Exception.Message)"
+        try { Install-StartupFallback } catch { Write-Warning "Windows Startup unavailable: $($_.Exception.Message)" }
+    }
     exit
 }
-$task = Get-ScheduledTask -TaskName $taskName
-if ($Action -in 'Stop','Restart' -and $task.State -eq 'Running') {
-    Stop-ScheduledTask -TaskName $taskName
-    for ($attempt = 0; $attempt -lt 20 -and (Get-ScheduledTask -TaskName $taskName).State -eq 'Running'; $attempt++) {
-        Start-Sleep -Milliseconds 250
+
+$task = Find-Task
+if ($Action -in 'Stop','Restart') {
+    $active = Get-Supervisor
+    if ($active) {
+        $stopFile = Join-Path $data ('runtime-stop-' + $active.nonce)
+        [IO.File]::WriteAllText($stopFile, '')
+        for ($i = 0; $i -lt 40 -and (Get-Supervisor); $i++) { Start-Sleep -Milliseconds 250 }
+        if (Get-Supervisor) { throw 'The OXINVO supervisor is still stopping.' }
+    } elseif ($task -and $task.State -eq 'Running') {
+        Stop-ScheduledTask -TaskName $taskName -ErrorAction Stop
     }
 }
-if ($Action -in 'Start','Restart') { Start-ScheduledTask -TaskName $taskName }
-Get-ScheduledTask -TaskName $taskName | Select-Object TaskName,State
+if ($Action -in 'Start','Restart') {
+    if (!(Get-Supervisor)) {
+        if (!$task) {
+            try { Install-Task $false; $task = Find-Task } catch {
+                Write-Warning "Scheduled Task unavailable: $($_.Exception.Message)"
+                try { Install-StartupFallback } catch { Write-Warning "Windows Startup unavailable: $($_.Exception.Message)" }
+            }
+        }
+        $started = $false
+        if ($task) {
+            try { Start-ScheduledTask -TaskName $taskName -ErrorAction Stop; $started = $true } catch {
+                Write-Warning "Scheduled Task could not start: $($_.Exception.Message)"
+            }
+        }
+        if (!$started) {
+            $node = (Get-Command node.exe).Source
+            Start-Process -FilePath $node -ArgumentList ('"{0}"' -f $supervisor) -WorkingDirectory $PSScriptRoot -WindowStyle Hidden
+        }
+        for ($i = 0; $i -lt 20 -and !(Get-Supervisor); $i++) { Start-Sleep -Milliseconds 250 }
+        if (!(Get-Supervisor)) { throw 'OXINVO supervisor did not start. See data/runtime.log.' }
+    }
+}
+$supervisorStatus = Get-Supervisor
+[PSCustomObject]@{ ScheduledTask = $(if ($task) { $task.State } else { 'Unavailable or not registered' }); SupervisorPid = $supervisorStatus.pid }
 if ($Action -eq 'Status') {
     $port = 3000
     if (Test-Path -LiteralPath .env) {
         $line = Get-Content -LiteralPath .env | Where-Object { $_ -match '^PORT=\d+$' } | Select-Object -Last 1
         if ($line) { $port = [int]$line.Substring(5) }
     }
-    try { Invoke-RestMethod "http://127.0.0.1:$port/api/health" -TimeoutSec 3 }
-    catch { Write-Output 'Backend Offline' }
+    try {
+        $result = Invoke-WebRequest "http://127.0.0.1:$port/api/health" -UseBasicParsing -TimeoutSec 3
+        "Backend HTTP $($result.StatusCode) $($result.Content)"
+    } catch { Write-Output "Backend health request failed: $($_.Exception.Message)"; exit 1 }
 }
