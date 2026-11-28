@@ -30,6 +30,7 @@ class RuntimeScheduler {
   private newsTimer: NodeJS.Timeout | null = null;
   private dailyReportTimer: NodeJS.Timeout | null = null;
   private lastDailyReportDate = '';
+  private cpuSample: { idleMs: number; totalMs: number } | null = null;
 
   public acquireLock(): boolean {
     try {
@@ -45,10 +46,11 @@ class RuntimeScheduler {
           }
         }
       }
-      fs.writeFileSync(PID_PATH, String(process.pid), 'utf8');
+      if (fs.existsSync(PID_PATH)) fs.unlinkSync(PID_PATH);
+      fs.writeFileSync(PID_PATH, String(process.pid), { encoding: 'utf8', flag: 'wx' });
       return true;
     } catch {
-      return true;
+      return false;
     }
   }
 
@@ -89,8 +91,8 @@ class RuntimeScheduler {
       todaySignals: this.getTodayStats().todaySignals,
     }));
 
-    await aiEngine.checkPythonWorker().catch(() => {});
-    await telegramService.initializeAndStart().catch(() => {});
+    void aiEngine.checkPythonWorker();
+    void telegramService.initializeAndStart();
 
     // Start live market & analysis loops automatically (24/7 operation)
     this.startBot();
@@ -154,6 +156,7 @@ class RuntimeScheduler {
       this.stopAnalysis();
       writeSystemLog('WARN', 'EmergencyStop', 'EMERGENCY STOP AKTİVLƏŞDİRİLDİ! Yeni siqnal və əməliyyatlar dayandırıldı.');
     } else {
+      if (this.botRunning) this.startAnalysis();
       writeSystemLog('INFO', 'EmergencyStop', 'Emergency Stop söndürüldü.');
     }
   }
@@ -235,6 +238,7 @@ class RuntimeScheduler {
       return { analyzedCount: 0, signalsCreated: 0, timeframe: targetTimeframe || '15m' };
     }
     this.isAnalyzingNow = true;
+    this.lastAnalysisError = null;
     const settings = getSettings();
     const timeframe: Timeframe = targetTimeframe || settings.activeTimeframes[0] || '15m';
     let analyzedCount = 0;
@@ -263,7 +267,6 @@ class RuntimeScheduler {
       }
 
       this.lastAnalysisAt = new Date().toISOString();
-      this.lastAnalysisError = null;
       writeSystemLog(
         'INFO',
         'TechnicalEngine',
@@ -433,11 +436,16 @@ class RuntimeScheduler {
   }
 
   public getSystemTelemetry() {
-    const loadAvg = os.loadavg();
+    const cpuTimes = os.cpus().map((cpu) => cpu.times);
+    const idleMs = cpuTimes.reduce((sum, times) => sum + times.idle, 0);
+    const totalMs = cpuTimes.reduce((sum, times) => sum + Object.values(times).reduce((a, b) => a + b, 0), 0);
     const totalMem = os.totalmem();
     const freeMem = os.freemem();
     const usedMem = totalMem - freeMem;
-    const cpuPct = Math.min(100, Math.max(1, Math.round((loadAvg[0] / Math.max(1, os.cpus().length)) * 100)));
+    const previous = this.cpuSample;
+    this.cpuSample = { idleMs, totalMs };
+    const elapsed = previous ? totalMs - previous.totalMs : 0;
+    const cpuPct = previous && elapsed > 0 ? Math.max(0, Math.min(100, Math.round(100 * (1 - (idleMs - previous.idleMs) / elapsed)))) : null;
     return {
       cpuUsagePct: cpuPct,
       ramUsedMb: Math.round(usedMem / (1024 * 1024)),

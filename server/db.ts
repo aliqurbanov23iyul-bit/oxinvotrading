@@ -3,7 +3,7 @@ import path from 'node:path';
 import { DatabaseSync, backup } from 'node:sqlite';
 import type { SystemSettings } from '../shared/types';
 
-export const DATA_DIR = path.resolve(process.cwd(), 'data');
+export const DATA_DIR = path.resolve(process.env.OXINVO_DATA_DIR || path.join(process.cwd(), 'data'));
 export const BACKUP_DIR = path.resolve(DATA_DIR, 'backups');
 export const MODELS_DIR = path.resolve(DATA_DIR, 'models');
 export const DB_PATH = path.resolve(DATA_DIR, 'oxinvo.db');

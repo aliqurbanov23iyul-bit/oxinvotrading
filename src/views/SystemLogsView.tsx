@@ -7,7 +7,7 @@ import type { ModuleHealth, SystemLogEntry } from '../../shared/types';
 interface SystemPayload {
   modules: ModuleHealth[];
   telemetry: {
-    cpuUsagePct: number;
+    cpuUsagePct: number | null;
     ramUsedMb: number;
     ramTotalMb: number;
     ramUsagePct: number;
@@ -76,7 +76,7 @@ export function SystemLogsView() {
       <section className="grid grid-cols-2 sm:grid-cols-4 gap-4">
         <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 shadow-xs">
           <div className="text-xs text-slate-500">CPU İstifadəsi</div>
-          <div className="mt-1 text-xl font-bold font-mono tabular-nums">{data.telemetry.cpuUsagePct}%</div>
+          <div className="mt-1 text-xl font-bold font-mono tabular-nums">{data.telemetry.cpuUsagePct === null ? '—' : data.telemetry.cpuUsagePct + '%'}</div>
         </div>
         <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 shadow-xs">
           <div className="text-xs text-slate-500">RAM İstifadəsi</div>

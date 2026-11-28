@@ -1,20 +1,6 @@
-# OXINVO Test Hesabatı (TEST-REPORT.md)
+# Test coverage
 
-## 1. Avtomatlaşdırılmış Backend Unit Testləri (`node:test`)
-- **Test runner**: `npx tsx --test server/*.test.ts`
-- **Əhatə olunan modullar**:
-  - `server/indicators.test.ts`: EMA, RSI, MACD, Bollinger Bands, ATR və explainable texniki strategiya qiymətləndirməsi.
-  - `server/decisionEngine.test.ts`: Köhnəlmiş bazar məlumatı filtri, Emergency Stop bloklaması, LONG/SHORT siqnal + TP1/TP2/TP3/SL/R:R hesablamaları.
-  - `server/paperTradingMath.test.ts`: Minimum 5 USDT yoxlaması, sərbəst kapital bloklaması (kapitalın təkrar istifadəsinin qarşısı), komissiya + slippage və TP/SL triggerləri.
-  - `server/backtester.test.ts`: Look-ahead bias olmadan causal walk-forward tarixi simulyasiya.
-- **Nəticə**: 10 / 10 test uğurla keçdi.
-
-## 2. TypeScript və Build Yoxlaması
-- `npm run lint` (`tsc --noEmit`): 0 xəta.
-- `npm run build` (`vite build`): Uğurlu production build.
-
-## 3. Real Brauzer və End-to-End Yoxlamalar (`playwright-cli`)
-- **Giriş & İlkin Quraşdırma**: `scrypt` hashing ilə administrator hesabının yaradılması və session autentifikasiyası yoxlanıldı.
-- **Canlı Binance Public API & WebSocket**: 60 likvid USDT cütlüyünün skanı, canlı qiymət axını və `İndi analiz et` ilə real texniki siqnalların (`ETHUSDT`, `LINKUSDT`, `ADAUSDT`) generasiyası + avtomatik Paper Trading əməliyyatlarının açılması təsdiqləndi.
-- **News Scanner**: `Fear & Greed Index` və real RSS oxuması işləkdir.
-- **Light / Dark Mode & Mobil Uyğunluq (`390x844`)**: Bütün 8 bölmə (`Ana panel`, `Telegram`, `Bazar analizi`, `AI Engine`, `Siqnallar`, `Paper Trading`, `Sistem logları`, `Ayarlar`) sıfır konsol xətası ilə yoxlanıldı.
+- Run npm run lint for the TypeScript check and npm run build for the Vite production build.
+- Run npm test after the build. It covers the existing indicators, decision rules, paper execution math and causal backtesting, plus Express authorization, CSRF, cookies, rate limiting, session expiration, SPA fallback, Telegram allowlisting, RSS validation and SQLite persistence.
+- The Express integration tests use in-process HTTP objects, which lets them exercise the actual Express router where the workspace blocks loopback listeners.
+- Live connectivity checks require a network-enabled Windows host. Telegram, Gemini, Binance Spot Demo and CryptoPanic live tests require valid credentials. Model training needs Python and the corresponding packages. Windows Task Scheduler registration requires access to the host task service.

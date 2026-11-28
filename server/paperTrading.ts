@@ -132,6 +132,9 @@ export function openPaperTrade(params: {
   signalUid?: string | null;
 }): PaperTrade {
   const settings = getSettings();
+  if (![params.rawPrice, params.notionalUsdt, params.tp1, params.tp2, params.tp3, params.sl].every((n) => Number.isFinite(n) && n > 0)) {
+    throw new Error('Qiymətlər və məbləğ müsbət ədəd olmalıdır.');
+  }
   if (!settings.paperTradingEnabled) {
     throw new Error('Paper Trading ayarlarda deaktiv edilib.');
   }
@@ -142,6 +145,8 @@ export function openPaperTrade(params: {
     throw new Error('Spot rejimində SHORT simulyasiyası açılmır (Futures rejimindən istifadə edin).');
   }
 
+  const limit = db.prepare("SELECT COUNT(*) as open FROM paper_trades WHERE status = 'OPEN'").get() as { open: number };
+  if (limit.open >= settings.maxOpenTrades) throw new Error('Açıq əməliyyat limiti dolub.');
   const account = getPaperAccount(params.mode);
   const openCountRow = db
     .prepare(`SELECT COUNT(*) as cnt FROM paper_trades WHERE mode = ? AND symbol = ? AND status = 'OPEN'`)

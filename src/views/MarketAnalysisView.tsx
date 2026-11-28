@@ -16,6 +16,8 @@ interface MarketPayload {
   };
   news: NewsItem[];
   newsStatus: {
+    economicEvents: { title: string; startsAt: string; source: string }[];
+    economicCalendarStatus: 'offline' | 'online';
     status: string;
     lastScanAt: string | null;
     lastError: string | null;
@@ -346,8 +348,21 @@ export function MarketAnalysisView() {
         </section>
       )}
 
-      {/* Tab 2: News & Sentiment */}
+      {/* News and the BLS release calendar share the same tab. */}
       {tab === 'news' && (
+        <>
+          <section className="mb-4 rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-700 dark:bg-slate-900">
+            <h2 className="mb-2 text-sm font-semibold">İqtisadi təqvim</h2>
+            {data?.newsStatus.economicCalendarStatus !== 'online' ? (
+              <p className="text-xs text-slate-500">BLS təqvimi əlçatan deyil.</p>
+            ) : data.newsStatus.economicEvents.length ? (
+              <ul className="space-y-2 text-xs text-slate-500">
+                {data.newsStatus.economicEvents.map((event) => (
+                  <li key={event.title + event.startsAt}>{formatDateTime(event.startsAt)} · {event.title} · {event.source}</li>
+                ))}
+              </ul>
+            ) : <p className="text-xs text-slate-500">Növbəti 30 gün üçün hadisə yoxdur.</p>}
+          </section>
         <div className="space-y-5">
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
             <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-xs">
@@ -445,6 +460,7 @@ export function MarketAnalysisView() {
             )}
           </section>
         </div>
+        </>
       )}
 
       {/* Tab 3: Backtesting */}

@@ -10,11 +10,17 @@ import { SignalsView } from './views/SignalsView';
 import { PaperTradingView } from './views/PaperTradingView';
 import { SystemLogsView } from './views/SystemLogsView';
 import { SettingsView } from './views/SettingsView';
-import { apiFetch, setAuthToken } from './lib/api';
+import { apiFetch } from './lib/api';
+
+const sections: NavSection[] = ['dashboard', 'telegram', 'market', 'ai', 'signals', 'paper', 'logs', 'settings'];
+
+function getSection(): NavSection {
+  return sections.find((item) => location.pathname === `/${item}`) ?? 'dashboard';
+}
 
 interface AuthState {
   loading: boolean;
-  needsSetup: boolean;
+  offline: boolean;
   authenticated: boolean;
   username: string;
 }
@@ -27,10 +33,10 @@ export default function App() {
       return false;
     }
   });
-  const [section, setSection] = useState<NavSection>('dashboard');
+  const [section, setSection] = useState<NavSection>(getSection);
   const [auth, setAuth] = useState<AuthState>({
     loading: true,
-    needsSetup: false,
+    offline: false,
     authenticated: false,
     username: '',
   });
@@ -52,18 +58,17 @@ export default function App() {
   const refreshAuthStatus = async () => {
     try {
       const res = await apiFetch<{
-        needsSetup: boolean;
         authenticated: boolean;
         username: string | null;
       }>('/api/auth/status');
       setAuth({
         loading: false,
-        needsSetup: res.needsSetup,
+        offline: false,
         authenticated: res.authenticated,
         username: res.username || '',
       });
     } catch {
-      setAuth({ loading: false, needsSetup: false, authenticated: false, username: '' });
+      setAuth({ loading: false, offline: true, authenticated: false, username: '' });
     }
   };
 
@@ -72,13 +77,24 @@ export default function App() {
     const onUnauth = () => {
       setAuth((prev) => ({ ...prev, authenticated: false, username: '' }));
     };
+    const onPopState = () => setSection(getSection());
+    const interval = window.setInterval(refreshAuthStatus, 20_000);
     window.addEventListener('oxinvo:unauthorized', onUnauth);
-    return () => window.removeEventListener('oxinvo:unauthorized', onUnauth);
+    window.addEventListener('popstate', onPopState);
+    return () => {
+      window.clearInterval(interval);
+      window.removeEventListener('oxinvo:unauthorized', onUnauth);
+      window.removeEventListener('popstate', onPopState);
+    };
   }, []);
 
   const handleLogout = async () => {
-    await apiFetch('/api/auth/logout', { method: 'POST' }).catch(() => {});
-    setAuthToken(null);
+    try {
+      await apiFetch('/api/auth/logout', { method: 'POST' });
+    } catch {
+      setAuth({ loading: false, offline: true, authenticated: false, username: '' });
+      return;
+    }
     setAuth((prev) => ({ ...prev, authenticated: false, username: '' }));
   };
 
@@ -90,17 +106,22 @@ export default function App() {
         </div>
       ) : !auth.authenticated ? (
         <LoginScreen
-          needsSetup={auth.needsSetup}
+          offline={auth.offline}
+          onRetry={refreshAuthStatus}
           darkMode={darkMode}
           onToggleTheme={() => setDarkMode((d) => !d)}
           onAuthenticated={(username) =>
-            setAuth({ loading: false, needsSetup: false, authenticated: true, username })
+            setAuth({ loading: false, offline: false, authenticated: true, username })
           }
         />
       ) : (
         <LayoutShell
           activeSection={section}
-          onSelectSection={setSection}
+          onSelectSection={(next) => {
+            if (next === section) return;
+            history.pushState({}, '', next === 'dashboard' ? '/' : `/${next}`);
+            setSection(next);
+          }}
           username={auth.username}
           darkMode={darkMode}
           onToggleTheme={() => setDarkMode((d) => !d)}

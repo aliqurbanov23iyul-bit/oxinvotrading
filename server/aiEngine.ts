@@ -1,12 +1,14 @@
 import { GoogleGenAI, Type } from '@google/genai';
 import { execFile } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { db, getSettings, writeSystemLog } from './db';
 import { binanceService } from './binanceService';
-import type { AIModuleStatus, TechnicalEvaluation, TechnicalIndicators, Timeframe } from '../shared/types';
+import type { AIModuleStatus, Candle, TechnicalEvaluation, Timeframe } from '../shared/types';
 
 const execFileAsync = promisify(execFile);
+const geminiModel = () => process.env.GEMINI_MODEL || 'gemini-3.1-flash-lite';
 
 class AIEngineService {
   private geminiStats = { analysisCount: 0, errorCount: 0, lastAnalysisAt: null as string | null };
@@ -18,7 +20,8 @@ class AIEngineService {
   };
 
   private getPythonBin(): string {
-    return process.env.PYTHON_BIN?.trim() || (process.platform === 'win32' ? 'python' : 'python3');
+    const localBin = path.resolve('.venv', 'Scripts', 'python.exe');
+    return process.env.PYTHON_BIN?.trim() || (existsSync(localBin) ? localBin : undefined) || (process.platform === 'win32' ? 'python' : 'python3');
   }
 
   public async checkPythonWorker(): Promise<{ online: boolean; detail: string; packages: Record<string, boolean> }> {
@@ -81,8 +84,8 @@ class AIEngineService {
       name: 'Google Gemini AI',
       category: 'LLM',
       enabled: settings.aiProvider === 'gemini',
-      status: !geminiConfigured ? 'Not Configured' : settings.aiProvider === 'gemini' ? 'Active' : 'Idle',
-      modelName: 'gemini-4-hydrogen',
+      status: !geminiConfigured ? 'Not Configured' : this.geminiStats.lastAnalysisAt ? 'Active' : 'Idle',
+      modelName: geminiModel(),
       lastAnalysisAt: this.geminiStats.lastAnalysisAt,
       analysisCount: this.geminiStats.analysisCount,
       errorCount: this.geminiStats.errorCount,
@@ -124,10 +127,10 @@ class AIEngineService {
       try {
         const ai = new GoogleGenAI({
           apiKey,
-          httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+          httpOptions: { timeout: 10_000 },
         });
         const response = await ai.models.generateContent({
-          model: 'gemini-4-hydrogen',
+          model: geminiModel(),
           contents: 'Cavabı yalnız bir sözlə ver: HAZIR',
         });
         this.geminiStats.lastAnalysisAt = new Date().toISOString();
@@ -170,7 +173,7 @@ class AIEngineService {
     }
     const pkgReady = py.packages[moduleId] ?? false;
     return {
-      ok: true,
+      ok: pkgReady,
       status: pkgReady ? 'Ready' : 'Missing Package',
       message: pkgReady
         ? `${moduleId} kitabxanası quraşdırılıb. Təlim üçün hazırdır.`
@@ -182,7 +185,10 @@ class AIEngineService {
     ok: boolean;
     message: string;
   }> {
-    const candles = await binanceService.fetchKlines(symbol, '15m', 500);
+    if (!['xgboost', 'lightgbm', 'random_forest'].includes(modelType) || !/^[A-Z0-9]{2,20}USDT$/.test(symbol)) {
+      return { ok: false, message: 'Model və ya simvol yanlışdır.' };
+    }
+    const candles = (await binanceService.fetchKlines(symbol, '15m', 500)).filter((candle) => candle.closeTime <= Date.now());
     if (candles.length < 150) {
       throw new Error('Model təlimi üçün yetərli tarixi şam məlumatı yoxdur.');
     }
@@ -200,6 +206,7 @@ class AIEngineService {
           else resolve({ stdout: out, stderr: errOut });
         }
       );
+      child.stdin?.on('error', reject);
       child.stdin?.write(payload);
       child.stdin?.end();
     });
@@ -212,12 +219,16 @@ class AIEngineService {
       precision?: number;
       samples?: number;
       artifact_path?: string;
+      baseline?: number;
     };
 
     if (!result.ok) {
       return { ok: false, message: result.error || 'Model təlimi alınmadı.' };
     }
 
+    if ((result.accuracy ?? 0) <= (result.baseline ?? 1)) {
+      return { ok: false, message: 'Model sadə baza göstəricisini üstələmədi və aktivləşdirilmədi.' };
+    }
     const now = new Date().toISOString();
     db.prepare(`
       UPDATE ml_models SET
@@ -244,17 +255,29 @@ class AIEngineService {
   }
 
   public async predictIfTrained(
-    _symbol: string,
-    _indicators: TechnicalIndicators
+    symbol: string,
+    timeframe: Timeframe,
+    candles: Candle[]
   ): Promise<{ direction: 'LONG' | 'SHORT' | 'NEUTRAL'; isTrained: boolean } | null> {
-    const trained = db.prepare(`SELECT model_type FROM ml_models WHERE status = 'trained' LIMIT 1`).get() as
-      | { model_type: string }
-      | undefined;
-    if (!trained) {
-      // Untrained ML models MUST NEVER produce predictions
+    if (timeframe !== '15m') return null;
+    const rows = db.prepare("SELECT artifact_path FROM ml_models WHERE status = 'trained' AND accuracy >= 0.55 ORDER BY accuracy DESC")
+      .all() as Array<{ artifact_path: string | null }>;
+    const matching = rows.find((row) => row.artifact_path && path.basename(row.artifact_path).split('_').at(-2) === symbol);
+    if (!matching?.artifact_path || !existsSync(matching.artifact_path)) return null;
+    try {
+      const payload = JSON.stringify({ artifact_path: matching.artifact_path, candles });
+      const output = await new Promise<string>((resolve, reject) => {
+        const child = execFile(this.getPythonBin(), ['python_engine/ml_worker.py', '--action', 'predict'],
+          { timeout: 10_000 }, (error, stdout) => error ? reject(error) : resolve(stdout));
+        child.stdin?.on('error', reject);
+        child.stdin?.end(payload);
+      });
+      const result = JSON.parse(output) as { bullish?: boolean };
+      if (typeof result.bullish !== 'boolean') return null;
+      return { direction: result.bullish ? 'LONG' : 'NEUTRAL', isTrained: true };
+    } catch {
       return null;
     }
-    return { direction: 'NEUTRAL', isTrained: true };
   }
 
   public async reviewSetup(
@@ -264,13 +287,40 @@ class AIEngineService {
     price: number
   ): Promise<string | null> {
     const settings = getSettings();
+    if (settings.aiProvider === 'ollama') {
+      const base = process.env.OLLAMA_BASE_URL;
+      if (!base) return null;
+      const model = process.env.OLLAMA_MODEL || 'llama3.1';
+      try {
+        const response = await fetch(new URL('/api/generate', base), {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          signal: AbortSignal.timeout(12_000),
+          body: JSON.stringify({ model, stream: false,
+            prompt: `In Azerbaijani, give one brief risk observation for ${symbol} ${timeframe}. Price: ${price}; RSI: ${tech.indicators.rsi14}; trend: ${tech.indicators.trend}.` }),
+        });
+        if (!response.ok) throw new Error('Ollama HTTP ' + response.status);
+        const data = await response.json() as { response?: string };
+        const note = data.response?.trim().slice(0, 500);
+        if (!note) return null;
+        this.ollamaStats.lastOk = true;
+        this.ollamaStats.lastAnalysisAt = new Date().toISOString();
+        this.ollamaStats.analysisCount++;
+        db.prepare("INSERT INTO ai_decisions (symbol, timeframe, provider, model, decision, reasoning, created_at) VALUES (?, ?, 'ollama', ?, ?, ?, ?)")
+          .run(symbol, timeframe, model, tech.direction, note, this.ollamaStats.lastAnalysisAt);
+        return note;
+      } catch {
+        this.ollamaStats.lastOk = false;
+        this.ollamaStats.errorCount++;
+        return null;
+      }
+    }
     if (settings.aiProvider === 'gemini') {
       const apiKey = process.env.GEMINI_API_KEY?.trim();
       if (!apiKey) return null;
       try {
         const ai = new GoogleGenAI({
           apiKey,
-          httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+          httpOptions: { timeout: 10_000 },
         });
         const prompt =
           `Kripto bazar analizi (${symbol}, ${timeframe}, qiymət: ${price}):\n` +
@@ -279,7 +329,7 @@ class AIEngineService {
           `Azərbaycan dilində 1 qısa cümləlik obyektiv risk/kontekst qeydi yaz.`;
 
         const res = await ai.models.generateContent({
-          model: 'gemini-4-hydrogen',
+          model: geminiModel(),
           contents: prompt,
           config: {
             responseMimeType: 'application/json',
@@ -296,8 +346,8 @@ class AIEngineService {
         const parsed = JSON.parse((res.text || '{}').trim()) as { note?: string };
         if (parsed.note) {
           db.prepare(
-            `INSERT INTO ai_decisions (symbol, timeframe, provider, model, decision, reasoning, created_at) VALUES (?, ?, 'gemini', 'gemini-4-hydrogen', ?, ?, ?)`
-          ).run(symbol, timeframe, tech.direction, parsed.note, new Date().toISOString());
+            `INSERT INTO ai_decisions (symbol, timeframe, provider, model, decision, reasoning, created_at) VALUES (?, ?, 'gemini', ?, ?, ?, ?)`
+          ).run(symbol, timeframe, geminiModel(), tech.direction, parsed.note, new Date().toISOString());
           return `AI Qeydi: ${parsed.note}`;
         }
       } catch (err) {

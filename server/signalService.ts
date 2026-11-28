@@ -103,7 +103,9 @@ export async function analyzeSymbolAndMaybeEmitSignal(symbol: string, timeframe:
   signal?: SignalRecord;
 }> {
   const settings = getSettings();
-  const candles = await binanceService.fetchKlines(symbol, timeframe, 120);
+  const candles = (await binanceService.fetchKlines(symbol, timeframe, 120))
+    .filter((candle) => candle.closeTime <= Date.now());
+  if (candles.length < 60) return { symbol, timeframe, action: 'HOLD', reasons: ['Kifayət qədər bağlanmış şam yoxdur.'] };
   const tech = evaluateTechnicalStrategy(candles, timeframe);
   const lastPrice = candles[candles.length - 1]?.close || 0;
   const nowIso = new Date().toISOString();
@@ -142,10 +144,11 @@ export async function analyzeSymbolAndMaybeEmitSignal(symbol: string, timeframe:
 
   if (tech.direction === 'LONG' || tech.direction === 'SHORT') {
     const ob = await binanceService.fetchOrderBookImbalance(symbol);
+    if (ob.imbalance === null) return { symbol, timeframe, action: 'HOLD', reasons: ['Order book məlumatı əlçatan deyil.'] };
     orderBookImbalance = ob.imbalance;
 
     // Query ML model only if trained
-    mlPrediction = await aiEngine.predictIfTrained(symbol, tech.indicators);
+    mlPrediction = await aiEngine.predictIfTrained(symbol, timeframe, candles);
 
     // Optional AI provider review if configured
     if (settings.aiProvider !== 'none') {
@@ -163,12 +166,12 @@ export async function analyzeSymbolAndMaybeEmitSignal(symbol: string, timeframe:
     .prepare(`SELECT COALESCE(SUM(pnl_usdt), 0) as total FROM paper_trades WHERE status = 'CLOSED' AND closed_at >= ?`)
     .get(dayAgo) as { total: number };
 
-  const liveInfo = binanceService.livePrices.get(symbol);
-  const marketUpdatedAtMs = liveInfo ? liveInfo.updatedAtMs : Date.now();
+  const liveInfo = binanceService.getFreshPrice(symbol);
+  const marketUpdatedAtMs = liveInfo?.updatedAtMs ?? 0;
 
   const decision = evaluateDecision({
     symbol,
-    price: lastPrice,
+    price: liveInfo?.price ?? lastPrice,
     marketUpdatedAtMs,
     nowMs: Date.now(),
     technical: tech,
@@ -191,7 +194,8 @@ export async function analyzeSymbolAndMaybeEmitSignal(symbol: string, timeframe:
     };
   }
 
-  const signalUid = `OX-${symbol.replace('USDT', '')}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+  if (getSettings().emergencyStop) return { symbol, timeframe, action: 'HOLD', reasons: ['Emergency Stop aktivdir.'] };
+  const signalUid = `OX-${symbol.replace('USDT', '')}-${crypto.randomBytes(6).toString('hex').toUpperCase()}`;
   const reasonText = decision.reasons.join(' ');
 
   db.prepare(`
@@ -274,7 +278,7 @@ export function processPriceTickForSignals(symbol: string, currentPrice: number)
 
   for (const row of active) {
     const sig = mapRow(row);
-    if (new Date(sig.expiresAt).getTime() <= Date.now() && sig.status === 'Active') {
+    if (new Date(sig.expiresAt).getTime() <= Date.now()) {
       db.prepare(`UPDATE signals SET status = 'Expired', exit_price = ?, updated_at = ?, closed_at = ? WHERE signal_uid = ?`).run(
         currentPrice,
         nowIso,

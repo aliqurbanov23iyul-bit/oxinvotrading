@@ -169,7 +169,7 @@ class TelegramService {
       const text = typeof msg.text === 'string' ? msg.text.trim() : '';
 
       // Strictly private chats only
-      if (!chat || chat.type !== 'private' || !from) return;
+      if (!chat || chat.type !== 'private' || !from || chat.id !== from.id) return;
       const tid = String(from.id);
       const allowed = this.isAllowedUser(tid);
 
@@ -216,7 +216,7 @@ class TelegramService {
       const data = typeof cb.data === 'string' ? cb.data : '';
       const cbId = String(cb.id);
 
-      if (!from || !msg?.chat || msg.chat.type !== 'private') return;
+      if (!from || !msg?.chat || msg.chat.type !== 'private' || msg.chat.id !== from.id) return;
       const tid = String(from.id);
       if (!this.isAllowedUser(tid)) return;
 

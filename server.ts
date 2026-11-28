@@ -2,6 +2,7 @@ import 'dotenv/config';
 import express from 'express';
 import path from 'node:path';
 import fs from 'node:fs';
+import { pathToFileURL } from 'node:url';
 import {
   createDatabaseBackup,
   db,
@@ -13,23 +14,12 @@ import {
   writeSystemLog,
 } from './server/db';
 import {
-  authenticateCredentials,
-  clearLoginFailures,
-  clearRememberCookie,
-  checkRateLimit,
-  createSession,
-  extractSessionToken,
-  getClientIp,
-  isSetupNeeded,
-  recordLoginFailure,
-  requireAuth,
-  revokeSession,
-  setRememberCookie,
-  setupFirstAdmin,
-  verifySessionToken,
-  type AuthedRequest,
+  authenticateCredentials, clearLoginFailures, clearSessionCookies, checkRateLimit, createSession,
+  extractSessionToken, loginBuckets, protectMutation, recordLoginFailure, requireAuth, revokeSession,
+  validateAuthConfiguration, verifySessionToken,
 } from './server/auth';
 import { binanceService } from './server/binanceService';
+import { checkBinanceDemo } from './server/binanceDemo';
 import { newsService } from './server/newsService';
 import {
   analyzeSymbolAndMaybeEmitSignal,
@@ -49,106 +39,62 @@ import { executeLiveBacktest } from './server/backtester';
 import { telegramService } from './server/telegramService';
 import { aiEngine } from './server/aiEngine';
 import { scheduler } from './server/scheduler';
-import type { PaperMode, Timeframe } from './shared/types';
+import type { PaperMode } from './shared/types';
+import { parseSymbol, parseTimeframe } from './server/requestValidation';
 
-async function startServer() {
+export async function createApp(isProd = true) {
+  validateAuthConfiguration();
   initDatabase();
-
-  if (!scheduler.acquireLock()) {
-    console.warn('OXINVO artıq başqa bir prosesdə işləyir. Eyni prosesin paralel başlaması əngəlləndi.');
-    process.exit(1);
-  }
-
   const app = express();
   app.use(express.json({ limit: '1mb' }));
-  app.set('trust proxy', 1);
+  app.disable('x-powered-by');
+  app.use('/api', (_req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store');
+    next();
+  }, protectMutation);
 
-  // Public auth status & login/setup endpoints
+  app.get('/api/health', (_req, res) => res.json({ status: 'online' }));
   app.get('/api/auth/status', (req, res) => {
-    const needsSetup = isSetupNeeded();
-    const { token } = extractSessionToken(req);
-    const session = token ? verifySessionToken(token) : null;
-    res.json({
-      needsSetup,
-      authenticated: Boolean(session),
-      username: session?.username ?? null,
-    });
-  });
-
-  app.post('/api/auth/setup', (req, res) => {
-    try {
-      const { username, password, rememberMe } = req.body as {
-        username?: string;
-        password?: string;
-        rememberMe?: boolean;
-      };
-      const user = setupFirstAdmin(String(username || ''), String(password || ''));
-      const session = createSession(user.userId, user.username, Boolean(rememberMe));
-      if (rememberMe) {
-        setRememberCookie(res, session.token, session.expiresAt);
-      }
-      res.json({
-        token: session.token,
-        username: user.username,
-        expiresAt: session.expiresAt,
-      });
-    } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : 'Quraşdırma xətası.' });
-    }
+    const session = verifySessionToken(extractSessionToken(req));
+    res.json({ authenticated: Boolean(session), username: session?.username ?? null });
   });
 
   app.post('/api/auth/login', (req, res) => {
-    const ip = getClientIp(req);
-    const rl = checkRateLimit(ip);
-    if (!rl.allowed) {
-      res.status(429).json({
-        error: `Çox sayda uğursuz cəhd. ${rl.retryAfterSec} saniyə sonra yenidən cəhd edin.`,
-      });
+    const { username, password, rememberMe } = req.body ?? {};
+    if (typeof username !== 'string' || !/^[\w.-]{3,32}$/.test(username.trim()) ||
+      typeof password !== 'string' || password.length < 1 || password.length > 256 ||
+      typeof rememberMe !== 'boolean') {
+      res.status(400).json({ error: 'Giriş məlumatlarının formatı yanlışdır.' });
       return;
     }
-
-    const { username, password, rememberMe } = req.body as {
-      username?: string;
-      password?: string;
-      rememberMe?: boolean;
-    };
-
-    const user = authenticateCredentials(String(username || ''), String(password || ''));
+    const buckets = loginBuckets(req);
+    const retryAfter = checkRateLimit(buckets);
+    if (retryAfter > 0) {
+      res.setHeader('Retry-After', retryAfter);
+      res.status(429).json({ error: 'Çox sayda uğursuz cəhd. Bir qədər sonra yenidən yoxlayın.' });
+      return;
+    }
+    const user = authenticateCredentials(username.trim(), password);
     if (!user) {
-      recordLoginFailure(ip);
-      writeSystemLog('WARN', 'Auth', `Uğursuz giriş cəhdi (${ip})`);
+      recordLoginFailure(buckets);
       res.status(401).json({ error: 'İstifadəçi adı və ya şifrə yanlışdır.' });
       return;
     }
-
-    clearLoginFailures(ip);
-    const session = createSession(user.userId, user.username, Boolean(rememberMe));
-    if (rememberMe) {
-      setRememberCookie(res, session.token, session.expiresAt);
-    }
-    writeSystemLog('INFO', 'Auth', `Administrator daxil oldu: ${user.username}`);
-    res.json({
-      token: session.token,
-      username: user.username,
-      expiresAt: session.expiresAt,
-    });
+    clearLoginFailures(buckets);
+    const previous = extractSessionToken(req);
+    if (previous) revokeSession(previous);
+    const expiresAt = createSession(req, res, user, rememberMe);
+    res.json({ username: user, expiresAt });
   });
 
   app.post('/api/auth/logout', (req, res) => {
-    const { token } = extractSessionToken(req);
+    const token = extractSessionToken(req);
     if (token) revokeSession(token);
-    clearRememberCookie(res);
+    clearSessionCookies(res);
     res.json({ ok: true });
   });
 
-  // All management & data endpoints require authentication
-  app.use('/api', (req, res, next) => {
-    if (req.path.startsWith('/auth/')) {
-      next();
-      return;
-    }
-    requireAuth(req as AuthedRequest, res, next);
-  });
+  app.use('/api', requireAuth);
 
   // Dashboard summary
   app.get('/api/dashboard', (_req, res) => {
@@ -204,7 +150,7 @@ async function startServer() {
 
   app.post('/api/control/analyze-now', async (req, res) => {
     try {
-      const tf = (req.body?.timeframe as Timeframe) || '15m';
+      const tf = parseTimeframe(req.body?.timeframe ?? '15m');
       await scheduler.runMarketScan();
       const result = await scheduler.runFullAnalysisCycle(tf);
       res.json({ ok: true, ...result });
@@ -214,7 +160,8 @@ async function startServer() {
   });
 
   app.post('/api/control/emergency-stop', (req, res) => {
-    const enable = Boolean(req.body?.enable);
+    if (typeof req.body?.enable !== 'boolean') return res.status(400).json({ error: 'enable boolean olmalıdır.' });
+    const enable = req.body.enable;
     scheduler.triggerEmergencyStop(enable);
     res.json({ ok: true, emergencyStop: enable });
   });
@@ -239,7 +186,8 @@ async function startServer() {
   });
 
   app.patch('/api/telegram/allowlist/:telegramId', (req, res) => {
-    const isActive = Boolean(req.body?.isActive);
+    if (typeof req.body?.isActive !== 'boolean') return res.status(400).json({ error: 'isActive boolean olmalıdır.' });
+    const isActive = req.body.isActive;
     telegramService.toggleAllowlistId(req.params.telegramId, isActive);
     res.json({ ok: true });
   });
@@ -265,6 +213,14 @@ async function startServer() {
     res.status(r.ok ? 200 : 400).json(r);
   });
 
+  app.get('/api/market/demo/status', async (_req, res) => {
+    try {
+      res.json(await checkBinanceDemo());
+    } catch {
+      res.status(502).json({ status: 'offline', error: 'Binance Demo bağlantısı təsdiqlənmədi.' });
+    }
+  });
+
   // Market & Technical Analysis & News & Backtesting
   app.get('/api/market', (_req, res) => {
     res.json({
@@ -286,8 +242,8 @@ async function startServer() {
 
   app.post('/api/market/analyze-coin', async (req, res) => {
     try {
-      const symbol = String(req.body?.symbol || 'BTCUSDT').toUpperCase();
-      const timeframe = (req.body?.timeframe as Timeframe) || '15m';
+      const symbol = parseSymbol(req.body?.symbol ?? 'BTCUSDT');
+      const timeframe = parseTimeframe(req.body?.timeframe ?? '15m');
       const result = await analyzeSymbolAndMaybeEmitSignal(symbol, timeframe);
       res.json({ ok: true, result });
     } catch (err) {
@@ -328,7 +284,7 @@ async function startServer() {
   app.post('/api/ai/train', async (req, res) => {
     try {
       const modelType = req.body?.modelType as 'xgboost' | 'lightgbm' | 'random_forest';
-      const symbol = String(req.body?.symbol || 'BTCUSDT').toUpperCase();
+      const symbol = parseSymbol(req.body?.symbol ?? 'BTCUSDT');
       const result = await aiEngine.trainMLModel(modelType, symbol);
       res.status(result.ok ? 200 : 400).json(result);
     } catch (err) {
@@ -390,14 +346,13 @@ async function startServer() {
         direction: 'LONG' | 'SHORT';
         notionalUsdt: number;
       };
-      const cleanSym = String(symbol || 'BTCUSDT').toUpperCase();
-      const live = binanceService.livePrices.get(cleanSym);
-      const cached = binanceService.getCachedMarketCoins().find((c) => c.symbol === cleanSym);
-      const price = live?.price || cached?.price;
+      const cleanSym = parseSymbol(symbol ?? 'BTCUSDT');
+      const price = binanceService.getFreshPrice(cleanSym)?.price;
       if (!price || price <= 0) {
         res.status(400).json({ error: `${cleanSym} üçün cari bazar qiyməti mövcud deyil. Əvvəlcə bazar skanı edin.` });
         return;
       }
+      if (direction !== 'LONG' && direction !== 'SHORT') throw new Error('İstiqamət yanlışdır.');
       const tp1 = direction === 'LONG' ? price * 1.012 : price * 0.988;
       const tp2 = direction === 'LONG' ? price * 1.022 : price * 0.978;
       const tp3 = direction === 'LONG' ? price * 1.035 : price * 0.965;
@@ -408,7 +363,7 @@ async function startServer() {
         symbol: cleanSym,
         direction: direction === 'SHORT' ? 'SHORT' : 'LONG',
         rawPrice: price,
-        notionalUsdt: Number(notionalUsdt || 10),
+        notionalUsdt: Number(notionalUsdt ?? 10),
         tp1,
         tp2,
         tp3,
@@ -429,9 +384,11 @@ async function startServer() {
         res.status(404).json({ error: 'Açıq əməliyyat tapılmadı.' });
         return;
       }
-      const live = binanceService.livePrices.get(target.symbol);
-      const cached = binanceService.getCachedMarketCoins().find((c) => c.symbol === target.symbol);
-      const exitPrice = live?.price || cached?.price || target.entryPrice;
+      const exitPrice = binanceService.getFreshPrice(target.symbol)?.price;
+      if (exitPrice === undefined) {
+        res.status(503).json({ error: 'Cari bazar qiyməti alınmadı. Əməliyyat açıq saxlanıldı.' });
+        return;
+      }
       const closed = closePaperTrade(tradeId, exitPrice, 'Manual Close');
       res.json({ ok: true, trade: closed });
     } catch (err) {
@@ -503,8 +460,9 @@ async function startServer() {
     res.json({ ok: true, settings: updated });
   });
 
+  app.use('/api', (_req, res) => res.status(404).json({ error: 'API endpoint tapılmadı.' }));
+
   // Vite middleware (dev) or static dist serving (prod)
-  const isProd = process.env.NODE_ENV === 'production' || process.argv.includes('--prod');
   if (!isProd) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
@@ -525,20 +483,33 @@ async function startServer() {
     });
   }
 
+  return app;
+}
+
+async function startServer() {
+  const app = await createApp(process.env.NODE_ENV === 'production' || process.argv.includes('--prod'));
+  if (!scheduler.acquireLock()) throw new Error('OXINVO is already running or its data directory cannot be locked.');
+
   const PORT = Number(process.env.PORT || 3000);
-  const HOST = process.env.HOST || '0.0.0.0';
+  const HOST = '127.0.0.1';
 
   const server = app.listen(PORT, HOST, () => {
     console.log(`OXINVO server running at http://${HOST}:${PORT}`);
+    if (process.env.OXINVO_BACKGROUND === 'off') return;
     scheduler.bootstrap().catch((err) => {
       console.error('Bootstrap xətası:', err);
     });
   });
 
+  server.on('error', (error) => {
+    scheduler.releaseLock();
+    console.error('OXINVO could not start:', error.message);
+    process.exit(1);
+  });
   const shutdown = () => {
     scheduler.stopBot();
-    scheduler.releaseLock();
     server.close(() => {
+      scheduler.releaseLock();
       process.exit(0);
     });
   };
@@ -546,7 +517,9 @@ async function startServer() {
   process.on('SIGTERM', shutdown);
 }
 
-startServer().catch((err) => {
-  console.error('Server başlatma xətası:', err);
-  process.exit(1);
-});
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+  startServer().catch((error) => {
+    console.error('OXINVO could not start:', error instanceof Error ? error.message : String(error));
+    process.exit(1);
+  });
+}

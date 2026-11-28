@@ -1,34 +1,9 @@
-# Windows Quraşdırma Təlimatı (SETUP-WINDOWS.md)
+# Running OXINVO on Windows
 
-## Tələblər
-- Windows 10 / Windows 11 (64-bit)
-- **Node.js v22.12+** (daxili `node:sqlite` modulu üçün vacibdir)
-- **Python 3.11+** (yalnız ML modellərinin təlimi üçün; texniki analiz Python olmadan da işləyir)
+1. Use Node.js 24. The optional ML worker needs Python 3.11+.
+2. Run setup.bat from the project folder. It installs the lockfile dependencies, builds Vite, creates the local env template if needed, and registers the background task. Keep any configured local .env and data directory when updating.
+3. Run start.bat. Run status.bat to confirm the worker and local health route. Open http://127.0.0.1:3000. Use stop.bat and restart.bat to control the same task.
+4. Register api.oxinvo.com in Cloudflare Tunnel with upstream http://127.0.0.1:3000 and install its Windows service. Verify the API health URL before testing the public login.
+5. Configure optional credentials using REQUIRED-API-KEYS.md and restart the task.
 
-## Quraşdırma Addımları
-
-1. Terminal (CMD və ya PowerShell) açın və layihə qovluğuna keçin.
-2. `setup.bat` icra edin:
-   ```bat
-   setup.bat
-   ```
-3. `.env` faylını konfiqurasiya edin:
-   - `HOST=127.0.0.1` (yalnız lokal giriş üçün)
-   - `PORT=3000`
-   - `TELEGRAM_BOT_TOKEN=...` (@BotFather-dən alınan token)
-   - `GEMINI_API_KEY=...` (istəyə bağlı)
-   - `PYTHON_BIN=python` (Windows-da adətən `python` olur)
-4. Sistemə başlamaq üçün:
-   ```bat
-   start.bat
-   ```
-5. Brauzer bağlansa belə backend prosesi arxa planda 24/7 işləməyə davam edəcək.
-6. Bütün prosesləri dayandırmaq üçün:
-   ```bat
-   stop.bat
-   ```
-
-## Təhlükəsizlik Qeydləri
-- Heç vaxt `.env` faylını paylaşmayın.
-- Administrator şifrəsi SQLite bazasında `scrypt` + unikal duz (salt) ilə hash olunur.
-- Real Binance pul əməliyyatları sistemdə tamamilə deaktivdir.
+The scheduled task uses the current Windows user, launches at sign-in and can restart after a failure. Closing the browser leaves the task running. Signing out, sleeping or powering off can make the local worker unavailable. For foreground diagnosis run npm start from the project folder. Logs and SQLite data are in data/.

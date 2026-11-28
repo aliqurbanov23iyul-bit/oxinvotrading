@@ -31,7 +31,7 @@ interface DashboardData {
     dailyPnlUsdt: number;
   };
   telemetry: {
-    cpuUsagePct: number;
+    cpuUsagePct: number | null;
     ramUsedMb: number;
     ramTotalMb: number;
     ramUsagePct: number;
@@ -132,7 +132,7 @@ export function DashboardView() {
     {
       label: 'Backend statusu',
       value: 'Onlayn',
-      sub: `CPU ${data.telemetry.cpuUsagePct}% · RAM ${data.telemetry.processRssMb}MB`,
+      sub: `CPU ${data.telemetry.cpuUsagePct === null ? '—' : data.telemetry.cpuUsagePct + '%'} · RAM ${data.telemetry.processRssMb}MB`,
       tone: 'text-emerald-600 dark:text-emerald-400',
     },
     {

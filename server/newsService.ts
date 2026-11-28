@@ -1,4 +1,5 @@
 import { db, writeSystemLog } from './db';
+import { fetchEconomicCalendar, type EconomicEvent } from './economicCalendar';
 import type { NewsItem } from '../shared/types';
 
 export interface FearGreedData {
@@ -11,6 +12,8 @@ export interface NewsEngineStatus {
   status: 'online' | 'degraded' | 'offline';
   lastScanAt: string | null;
   lastError: string | null;
+  economicEvents: EconomicEvent[];
+  economicCalendarStatus: 'offline' | 'online';
   fearGreed: FearGreedData | null;
 }
 
@@ -47,58 +50,28 @@ function scoreSentiment(text: string): { sentiment: 'Müsbət' | 'Mənfi' | 'Ney
   return { sentiment, score, category };
 }
 
-function parseRssItems(xml: string, sourceName: string): Array<{
-  externalId: string;
-  title: string;
-  url: string;
-  publishedAt: string;
-  summary: string;
-  source: string;
-}> {
-  const items: Array<{
-    externalId: string;
-    title: string;
-    url: string;
-    publishedAt: string;
-    summary: string;
-    source: string;
-  }> = [];
+function parseRssItems(xml: string, source: string) {
+  const now = Date.now();
+  const field = (item: string, tag: string) =>
+    (item.match(new RegExp('<' + tag + '(?:\\s[^>]*)?>([\\s\\S]*?)</' + tag + '>', 'i'))?.[1] ?? '')
+      .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
+      .replace(/<[^>]*>/g, ' ')
+      .replace(/&amp;/g, '&')
+      .replace(/&quot;/g, '"')
+      .replace(/&apos;|&#39;/g, "'")
+      .replace(/\s+/g, ' ').trim();
+  return [...xml.matchAll(/<item\b[^>]*>([\s\S]*?)<\/item>/gi)].slice(0, 30).flatMap(([, item]) => {
+    const title = field(item, 'title');
+    const url = field(item, 'link');
+    const published = Date.parse(field(item, 'pubDate'));
+    if (!title || !validNewsUrl(url) || !Number.isFinite(published) || published > now + 300_000) return [];
+    return [{ externalId: url, title, url, publishedAt: new Date(published).toISOString(),
+      summary: field(item, 'description').slice(0, 500), source }];
+  });
+}
 
-  const itemRegex = /<item[\s\S]*?<\/item>/gi;
-  const matches = xml.match(itemRegex) || [];
-
-  for (const block of matches.slice(0, 15)) {
-    const extract = (tag: string) => {
-      const m = block.match(new RegExp(`<${tag}[^>]*>([\\s\\S]*?)<\\/${tag}>`, 'i'));
-      if (!m) return '';
-      return m[1]
-        .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
-        .replace(/<[^>]+>/g, ' ')
-        .replace(/\s+/g, ' ')
-        .trim();
-    };
-    const title = extract('title');
-    const url = extract('link');
-    const pubDate = extract('pubDate');
-    const description = extract('description');
-    if (!title || !url) continue;
-
-    let publishedIso = new Date().toISOString();
-    if (pubDate) {
-      const parsed = Date.parse(pubDate);
-      if (!Number.isNaN(parsed)) publishedIso = new Date(parsed).toISOString();
-    }
-
-    items.push({
-      externalId: `${sourceName}:${url.slice(0, 180)}`,
-      title,
-      url,
-      publishedAt: publishedIso,
-      summary: description.slice(0, 280),
-      source: sourceName,
-    });
-  }
-  return items;
+function validNewsUrl(value: string) {
+  try { return new URL(value).protocol === 'https:'; } catch { return false; }
 }
 
 class NewsService {
@@ -106,6 +79,8 @@ class NewsService {
     status: 'offline',
     lastScanAt: null,
     lastError: null,
+    economicEvents: [],
+    economicCalendarStatus: 'offline',
     fearGreed: null,
   };
 
@@ -113,6 +88,13 @@ class NewsService {
     const nowIso = new Date().toISOString();
     let anySuccess = false;
     const errors: string[] = [];
+    const economicCalendar = fetchEconomicCalendar().then((events) => {
+      this.state.economicEvents = events;
+      this.state.economicCalendarStatus = 'online';
+    }).catch(() => {
+      this.state.economicEvents = [];
+      this.state.economicCalendarStatus = 'offline';
+    });
 
     // 1. Fetch Fear & Greed Index
     try {
@@ -163,6 +145,7 @@ class NewsService {
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const xml = await res.text();
         const items = parseRssItems(xml, feed.name);
+        if (!items.length) throw new Error('No valid RSS items');
         for (const item of items) {
           const { sentiment, score, category } = scoreSentiment(`${item.title} ${item.summary}`);
           insertStmt.run(
@@ -191,22 +174,26 @@ class NewsService {
         const ctrl = new AbortController();
         const timer = setTimeout(() => ctrl.abort(), 8000);
         const res = await fetch(
-          `https://cryptopanic.com/api/v1/posts/?auth_token=${encodeURIComponent(cpKey)}&kind=news`,
+          `https://cryptopanic.com/api/${['developer', 'growth', 'enterprise'].includes(process.env.CRYPTOPANIC_API_PLAN ?? '') ? process.env.CRYPTOPANIC_API_PLAN : 'developer'}/v2/posts/?auth_token=${encodeURIComponent(cpKey)}&kind=news`,
           { signal: ctrl.signal }
         );
         clearTimeout(timer);
-        if (res.ok) {
+        if (!res.ok) throw new Error('CryptoPanic HTTP ' + res.status);
+        {
           const data = (await res.json()) as {
             results?: Array<{ id: number; title: string; url: string; published_at: string; domain: string }>;
           };
           for (const post of (data.results || []).slice(0, 15)) {
+            const publishedAt = Date.parse(post.published_at);
+            const url = post.url || `https://cryptopanic.com/news/${post.id}/`;
+            if (!post.title || !validNewsUrl(url) || !Number.isFinite(publishedAt) || publishedAt > Date.now() + 300_000) continue;
             const { sentiment, score, category } = scoreSentiment(post.title);
             insertStmt.run(
               `CryptoPanic:${post.id}`,
               post.title,
               post.domain || 'CryptoPanic',
-              post.url,
-              post.published_at || nowIso,
+              url,
+              new Date(publishedAt).toISOString(),
               nowIso,
               sentiment,
               score,
@@ -221,6 +208,7 @@ class NewsService {
       }
     }
 
+    await economicCalendar;
     this.state.lastScanAt = nowIso;
     if (anySuccess) {
       this.state.status = errors.length > 0 ? 'degraded' : 'online';

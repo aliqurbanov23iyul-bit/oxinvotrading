@@ -1,11 +1,9 @@
 import type { Candle, MarketCoin, Timeframe } from '../shared/types';
 import { db, getSettings, writeSystemLog } from './db';
 
-const BINANCE_REST_BASES = [
-  'https://api.binance.com',
-  'https://data-api.binance.vision',
-];
-const BINANCE_WS_URL = 'wss://stream.binance.com:9443/ws/!miniTicker@arr';
+const BINANCE_REST_BASE = 'https://data-api.binance.vision';
+const BINANCE_WS_URL = 'wss://data-stream.binance.vision:443/ws/!miniTicker@arr';
+const MAX_PRICE_AGE_MS = 180_000;
 
 const STABLE_EXCLUDES = new Set([
   'USDCUSDT',
@@ -80,7 +78,8 @@ class BinanceService {
   private wsReconnectTimer: NodeJS.Timeout | null = null;
   private wsBackoffMs = 2000;
   private running = false;
-  private restBaseIdx = 0;
+  private cooldownUntil = 0;
+  private wsHeartbeat: NodeJS.Timeout | null = null;
   private lastRestCallMs = 0;
 
   public livePrices = new Map<string, { price: number; change24h: number; volume24h: number; high24h: number; low24h: number; updatedAtMs: number }>();
@@ -100,48 +99,39 @@ class BinanceService {
     this.onPriceTickCallbacks.push(cb);
   }
 
+  public getFreshPrice(symbol: string) {
+    const tick = this.livePrices.get(symbol);
+    return tick && Date.now() - tick.updatedAtMs <= MAX_PRICE_AGE_MS ? tick : undefined;
+  }
+
   private async fetchWithBackoff(pathWithQuery: string, retries = 2): Promise<unknown> {
-    const minInterval = 120;
-    const elapsed = Date.now() - this.lastRestCallMs;
-    if (elapsed < minInterval) {
-      await new Promise((r) => setTimeout(r, minInterval - elapsed));
-    }
-    this.lastRestCallMs = Date.now();
-
-    let lastErr: unknown;
+    let lastError = new Error('Binance Public API unavailable');
     for (let attempt = 0; attempt <= retries; attempt++) {
-      const base = BINANCE_REST_BASES[(this.restBaseIdx + attempt) % BINANCE_REST_BASES.length];
+      if (Date.now() < this.cooldownUntil) break;
+      const slot = Math.max(Date.now(), this.lastRestCallMs + 150);
+      this.lastRestCallMs = slot;
+      if (slot > Date.now()) await new Promise((resolve) => setTimeout(resolve, slot - Date.now()));
+      if (Date.now() < this.cooldownUntil) break;
       try {
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 8000);
-        const res = await fetch(`${base}${pathWithQuery}`, {
-          signal: controller.signal,
-          headers: { Accept: 'application/json' },
-        });
-        clearTimeout(timer);
-
-        if (res.status === 429 || res.status === 418) {
-          const backoff = 1000 * 2 ** (attempt + 1);
-          await new Promise((r) => setTimeout(r, backoff));
-          continue;
+        const response = await fetch(BINANCE_REST_BASE + pathWithQuery, { signal: AbortSignal.timeout(8000) });
+        if (response.status === 429 || response.status === 418) {
+          this.cooldownUntil = Date.now() + 1000 * Math.max(60, Number(response.headers.get('retry-after')) || 0);
+          throw new Error('Binance Public API rate limit: HTTP ' + response.status);
         }
-        if (!res.ok) {
-          throw new Error(`Binance HTTP ${res.status}`);
-        }
-        this.restBaseIdx = (this.restBaseIdx + attempt) % BINANCE_REST_BASES.length;
+        if (!response.ok) throw new Error('Binance Public API HTTP ' + response.status);
+        const data: unknown = await response.json();
         this.status.restStatus = 'online';
         this.status.lastRestSuccessAt = new Date().toISOString();
-        return await res.json();
-      } catch (err) {
-        lastErr = err;
-        if (attempt < retries) {
-          await new Promise((r) => setTimeout(r, 700 * 2 ** attempt));
-        }
+        return data;
+      } catch (error) {
+        lastError = error instanceof Error ? error : new Error(String(error));
+        if (Date.now() < this.cooldownUntil) break;
+        if (attempt < retries) await new Promise((resolve) => setTimeout(resolve, 700 * 2 ** attempt));
       }
     }
     this.status.restStatus = 'offline';
-    this.status.lastError = lastErr instanceof Error ? lastErr.message : String(lastErr);
-    throw lastErr;
+    this.status.lastError = lastError.message;
+    throw lastError;
   }
 
   public startWebSocket() {
@@ -152,6 +142,7 @@ class BinanceService {
 
   public stopWebSocket() {
     this.running = false;
+    if (this.wsHeartbeat) clearTimeout(this.wsHeartbeat);
     if (this.wsReconnectTimer) {
       clearTimeout(this.wsReconnectTimer);
       this.wsReconnectTimer = null;
@@ -172,6 +163,11 @@ class BinanceService {
     try {
       const ws = new WebSocket(BINANCE_WS_URL);
       this.ws = ws;
+      const refreshHeartbeat = () => {
+        if (this.wsHeartbeat) clearTimeout(this.wsHeartbeat);
+        this.wsHeartbeat = setTimeout(() => ws.close(), 30_000);
+      };
+      refreshHeartbeat();
 
       ws.addEventListener('open', () => {
         this.wsBackoffMs = 2000;
@@ -183,6 +179,7 @@ class BinanceService {
       ws.addEventListener('message', (event) => {
         try {
           const payload = JSON.parse(String(event.data)) as Array<{
+            E: number;
             s: string;
             c: string;
             o: string;
@@ -190,7 +187,8 @@ class BinanceService {
             l: string;
             q: string;
           }>;
-          if (!Array.isArray(payload)) return;
+          if (this.ws !== ws || !this.running || !Array.isArray(payload)) return;
+          refreshHeartbeat();
           const nowMs = Date.now();
           this.status.lastWsMessageAt = new Date(nowMs).toISOString();
           this.status.wsStatus = 'online';
@@ -202,7 +200,8 @@ class BinanceService {
             const high24h = Number(ticker.h);
             const low24h = Number(ticker.l);
             const volume24h = Number(ticker.q);
-            if (!Number.isFinite(price) || price <= 0) continue;
+            if (!Number.isFinite(price) || price <= 0 || !Number.isFinite(ticker.E) ||
+                Math.abs(nowMs - ticker.E) > MAX_PRICE_AGE_MS) continue;
             const change24h = open > 0 ? ((price - open) / open) * 100 : 0;
 
             if (this.livePrices.has(ticker.s)) {
@@ -212,7 +211,7 @@ class BinanceService {
                 volume24h,
                 high24h,
                 low24h,
-                updatedAtMs: nowMs,
+                updatedAtMs: ticker.E,
               });
               for (const cb of this.onPriceTickCallbacks) {
                 cb(ticker.s, price);
@@ -225,6 +224,8 @@ class BinanceService {
       });
 
       ws.addEventListener('close', () => {
+        if (this.ws !== ws) return;
+        if (this.wsHeartbeat) clearTimeout(this.wsHeartbeat);
         this.status.wsStatus = 'degraded';
         if (this.running) {
           this.scheduleWsReconnect();
@@ -264,11 +265,13 @@ class BinanceService {
       quoteVolume: string;
       highPrice: string;
       lowPrice: string;
+      closeTime: number;
     }>;
 
     const filtered = data
       .filter((item) => {
         if (!item.symbol.endsWith('USDT') || STABLE_EXCLUDES.has(item.symbol)) return false;
+        if (!Number.isFinite(item.closeTime) || Math.abs(Date.now() - item.closeTime) > MAX_PRICE_AGE_MS) return false;
         const price = Number(item.lastPrice);
         const vol = Number(item.quoteVolume);
         return Number.isFinite(price) && price > 0 && Number.isFinite(vol) && vol > 1_000_000;
@@ -316,7 +319,7 @@ class BinanceService {
           volume24h,
           high24h,
           low24h,
-          updatedAtMs: nowMs,
+          updatedAtMs: item.closeTime,
         });
 
         upsertStmt.run(item.symbol, baseAsset, name, price, change24h, volume24h, high24h, low24h, volatility, trend);
@@ -327,6 +330,10 @@ class BinanceService {
       throw err;
     }
 
+    for (const item of filtered) {
+      const tick = this.getFreshPrice(item.symbol);
+      if (tick) for (const callback of this.onPriceTickCallbacks) callback(item.symbol, tick.price);
+    }
     this.status.trackedCount = filtered.length;
     this.status.lastRestSuccessAt = nowIso;
     return this.getCachedMarketCoins();
@@ -338,7 +345,7 @@ class BinanceService {
       .all() as Array<Record<string, unknown>>;
     return rows.map((r) => {
       const sym = String(r.symbol);
-      const live = this.livePrices.get(sym);
+      const live = this.getFreshPrice(sym);
       return {
         symbol: sym,
         baseAsset: String(r.base_asset),
@@ -400,9 +407,9 @@ class BinanceService {
   }
 
   public async fetchOrderBookImbalance(symbol: string): Promise<{
-    imbalance: number;
-    bidLiquidityUsdt: number;
-    askLiquidityUsdt: number;
+    imbalance: number | null;
+    bidLiquidityUsdt: number | null;
+    askLiquidityUsdt: number | null;
   }> {
     try {
       const raw = (await this.fetchWithBackoff(`/api/v3/depth?symbol=${encodeURIComponent(symbol)}&limit=20`)) as {
@@ -415,7 +422,7 @@ class BinanceService {
       const imbalance = total > 0 ? (bidLiquidityUsdt - askLiquidityUsdt) / total : 0;
       return { imbalance, bidLiquidityUsdt, askLiquidityUsdt };
     } catch {
-      return { imbalance: 0, bidLiquidityUsdt: 0, askLiquidityUsdt: 0 };
+      return { imbalance: null, bidLiquidityUsdt: null, askLiquidityUsdt: null };
     }
   }
 }

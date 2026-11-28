@@ -1,0 +1,10 @@
+server/
+server.ts
+python_engine/
+data/
+.aistudio/
+.env
+.env.local
+.env.production.local
+*.bat
+*.ps1

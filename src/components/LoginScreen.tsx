@@ -1,12 +1,13 @@
 import React, { useState } from 'react';
 import { Eye, EyeOff, Lock, Moon, Sun, User } from 'lucide-react';
 import { OxinvoLogo } from './OxinvoLogo';
-import { apiFetch, setAuthToken } from '../lib/api';
+import { apiFetch } from '../lib/api';
 
 interface LoginScreenProps {
-  needsSetup: boolean;
+  offline: boolean;
   darkMode: boolean;
   onToggleTheme: () => void;
+  onRetry: () => void;
   onAuthenticated: (username: string) => void;
 }
 
@@ -22,14 +23,14 @@ const BLUE_DOTS = [
 ];
 
 export function LoginScreen({
-  needsSetup,
+  offline,
   darkMode,
   onToggleTheme,
+  onRetry,
   onAuthenticated,
 }: LoginScreenProps) {
-  const [username, setUsername] = useState(needsSetup ? 'admin' : '');
+  const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
-  const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [rememberMe, setRememberMe] = useState(true);
   const [loading, setLoading] = useState(false);
@@ -44,25 +45,14 @@ export function LoginScreen({
       return;
     }
 
-    if (needsSetup) {
-      if (password.length < 8) {
-        setError('Şifrə ən azı 8 simvoldan ibarət olmalıdır.');
-        return;
-      }
-      if (password !== confirmPassword) {
-        setError('Şifrələr uyğun gəlmir.');
-        return;
-      }
-    }
+    if (offline) return;
 
     setLoading(true);
     try {
-      const endpoint = needsSetup ? '/api/auth/setup' : '/api/auth/login';
-      const data = await apiFetch<{ token: string; username: string }>(endpoint, {
+      const data = await apiFetch<{ username: string }>('/api/auth/login', {
         method: 'POST',
         body: JSON.stringify({ username: username.trim(), password, rememberMe }),
       });
-      setAuthToken(data.token);
       onAuthenticated(data.username);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Giriş zamanı xəta baş verdi.');
@@ -119,14 +109,19 @@ export function LoginScreen({
         <div className="flex flex-col items-center text-center mb-7">
           <OxinvoLogo size={38} />
           <h1 className="mt-4 text-xl font-bold text-slate-900 dark:text-white tracking-tight">
-            {needsSetup ? 'İlkin Administrator Quraşdırılması' : 'Şəxsi İdarəetmə Panelinə Giriş'}
+            Şəxsi idarəetmə panelinə giriş
           </h1>
           <p className="mt-1.5 text-sm text-slate-500 dark:text-slate-400 leading-relaxed">
-            {needsSetup
-              ? 'Lokal sisteminiz üçün administrator hesabını yaradın. Şifrə təhlükəsiz şəkildə hash olunur.'
-              : 'Kriptovalyuta analiz və avtomatik Telegram siqnal sisteminizə daxil olun.'}
+            Kriptovalyuta analiz və Telegram siqnal paneli.
           </p>
         </div>
+
+        {offline && (
+          <div role="status" className="mb-5 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950">
+            Backend Offline
+            <button type="button" onClick={onRetry} className="ml-3 underline">Yenidən yoxla</button>
+          </div>
+        )}
 
         {error && (
           <div
@@ -171,10 +166,10 @@ export function LoginScreen({
               <input
                 id="login-password"
                 type={showPassword ? 'text' : 'password'}
-                autoComplete={needsSetup ? 'new-password' : 'current-password'}
+                autoComplete="current-password"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                placeholder={needsSetup ? 'Minimum 8 simvol' : 'Şifrənizi daxil edin'}
+                placeholder="Şifrənizi daxil edin"
                 className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 pl-10 pr-11 py-2.5 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-sky-500/40 focus:border-sky-500 transition-colors"
               />
               <button
@@ -188,28 +183,6 @@ export function LoginScreen({
             </div>
           </div>
 
-          {needsSetup && (
-            <div>
-              <label
-                htmlFor="login-confirm-password"
-                className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5"
-              >
-                Şifrəni təsdiqləyin
-              </label>
-              <div className="relative">
-                <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  id="login-confirm-password"
-                  type={showPassword ? 'text' : 'password'}
-                  autoComplete="new-password"
-                  value={confirmPassword}
-                  onChange={(e) => setConfirmPassword(e.target.value)}
-                  placeholder="Şifrəni təkrar daxil edin"
-                  className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 pl-10 pr-3.5 py-2.5 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-sky-500/40 focus:border-sky-500 transition-colors"
-                />
-              </div>
-            </div>
-          )}
 
           <div className="flex items-center justify-between pt-1">
             <label className="inline-flex items-center gap-2 text-sm text-slate-600 dark:text-slate-400 cursor-pointer select-none">
@@ -226,14 +199,10 @@ export function LoginScreen({
 
           <button
             type="submit"
-            disabled={loading}
+            disabled={loading || offline}
             className="w-full mt-2 rounded-xl bg-sky-600 hover:bg-sky-700 active:scale-[0.99] disabled:opacity-60 text-white font-medium text-sm py-2.5 px-4 shadow-sm transition-all cursor-pointer"
           >
-            {loading
-              ? 'Yoxlanılır...'
-              : needsSetup
-                ? 'Administrator Hesabını Yarat və Daxil ol'
-                : 'Daxil ol'}
+            {loading ? 'Yoxlanılır…' : 'Daxil ol'}
           </button>
         </form>
       </div>

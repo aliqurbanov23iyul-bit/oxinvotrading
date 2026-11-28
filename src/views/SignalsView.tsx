@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Download, Search, XCircle } from 'lucide-react';
-import { apiFetch, formatDateTime, formatPrice, getAuthToken } from '../lib/api';
+import { apiFetch, formatDateTime, formatPrice } from '../lib/api';
 import { useToast } from '../components/ToastProvider';
 import type { SignalRecord } from '../../shared/types';
 
@@ -58,12 +58,10 @@ export function SignalsView() {
 
   const handleExportCsv = async () => {
     try {
-      const token = getAuthToken();
       const res = await fetch('/api/signals/export/csv', {
         credentials: 'include',
         headers: {
           'X-Requested-With': 'OXINVO',
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
         },
       });
       if (!res.ok) throw new Error('CSV ixracı alınmadı.');

@@ -5,6 +5,7 @@ import os
 import pickle
 import platform
 import sys
+from pathlib import Path
 from datetime import datetime, timezone
 
 
@@ -28,7 +29,7 @@ def handle_health():
     }))
 
 
-def build_features(candles):
+def build_features(candles, predict=False):
     closes = [float(c["close"]) for c in candles]
     highs = [float(c["high"]) for c in candles]
     lows = [float(c["low"]) for c in candles]
@@ -37,7 +38,7 @@ def build_features(candles):
     X = []
     y = []
     # Causal feature engineering (only past bars used to predict next 3-bar direction)
-    for i in range(25, len(candles) - 3):
+    for i in range(25, len(candles) if predict else len(candles) - 3):
         c0 = closes[i]
         ret1 = (c0 - closes[i - 1]) / closes[i - 1] if closes[i - 1] else 0.0
         ret5 = (c0 - closes[i - 5]) / closes[i - 5] if closes[i - 5] else 0.0
@@ -49,6 +50,8 @@ def build_features(candles):
         vol_ratio = vols[i] / vol_avg if vol_avg else 1.0
 
         X.append([ret1, ret5, ema_diff, hl_range, vol_ratio])
+        if predict:
+            continue
         future_ret = (closes[i + 3] - c0) / c0 if c0 else 0.0
         y.append(1 if future_ret > 0.002 else 0)
     return X, y
@@ -93,8 +96,12 @@ def handle_train():
 
     # Strict chronological train/validation/out-of-sample split (no leakage!)
     split_idx = int(len(X) * 0.75)
-    X_train, y_train = X[:split_idx], y[:split_idx]
+    X_train, y_train = X[:split_idx - 3], y[:split_idx - 3]
     X_test, y_test = X[split_idx:], y[split_idx:]
+
+    if len(set(y_train)) < 2 or len(set(y_test)) < 2:
+        print(json.dumps({"ok": False, "error": "Training and holdout need both target classes."}))
+        return
 
     if model_type == "xgboost":
         from xgboost import XGBClassifier
@@ -115,9 +122,9 @@ def handle_train():
     pp = sum(1 for p in preds if int(p) == 1)
     precision = tp / pp if pp > 0 else 0.0
 
-    models_dir = os.path.join(os.getcwd(), "data", "models")
+    models_dir = os.path.join(os.environ.get("OXINVO_DATA_DIR") or os.path.join(os.getcwd(), "data"), "models")
     os.makedirs(models_dir, exist_ok=True)
-    version = datetime.now(timezone.utc).strftime("v%Y%m%d%H%M")
+    version = datetime.now(timezone.utc).strftime("v%Y%m%d%H%M%S%f")
     artifact_path = os.path.join(models_dir, f"{model_type}_{symbol}_{version}.pkl")
     with open(artifact_path, "wb") as f:
         pickle.dump(clf, f)
@@ -126,20 +133,36 @@ def handle_train():
         "ok": True,
         "version": version,
         "accuracy": round(accuracy, 4),
+        "baseline": max(sum(y_test), len(y_test) - sum(y_test)) / len(y_test),
         "precision": round(precision, 4),
         "samples": len(X),
         "artifact_path": artifact_path,
     }))
 
 
+def handle_predict():
+    req = json.load(sys.stdin)
+    model_dir = (Path(os.environ.get("OXINVO_DATA_DIR") or "data") / "models").resolve()
+    artifact = Path(req["artifact_path"]).resolve()
+    features, _ = build_features(req["candles"], predict=True)
+    if artifact.parent != model_dir or artifact.suffix != ".pkl" or not features:
+        print(json.dumps({"ok": False}))
+        return
+    with artifact.open("rb") as model_file:
+        model = pickle.load(model_file)
+    print(json.dumps({"bullish": int(model.predict([features[-1]])[0]) == 1}))
+
+
 def main():
     parser = argparse.ArgumentParser(description="OXINVO Python ML Worker")
-    parser.add_argument("--action", required=True, choices=["health", "train"])
+    parser.add_argument("--action", required=True, choices=["health", "train", "predict"])
     args = parser.parse_args()
     if args.action == "health":
         handle_health()
     elif args.action == "train":
         handle_train()
+    elif args.action == "predict":
+        handle_predict()
 
 
 if __name__ == "__main__":

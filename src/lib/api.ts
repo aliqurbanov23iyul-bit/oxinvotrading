@@ -1,13 +1,3 @@
-let inMemoryToken: string | null = null;
-
-export function setAuthToken(token: string | null) {
-  inMemoryToken = token;
-}
-
-export function getAuthToken(): string | null {
-  return inMemoryToken;
-}
-
 export async function apiFetch<T = unknown>(
   url: string,
   options: RequestInit = {}
@@ -17,28 +7,22 @@ export async function apiFetch<T = unknown>(
     headers.set('Content-Type', 'application/json');
   }
   headers.set('X-Requested-With', 'OXINVO');
-  if (inMemoryToken) {
-    headers.set('Authorization', `Bearer ${inMemoryToken}`);
-  }
 
   const res = await fetch(url, {
     ...options,
     headers,
-    credentials: 'include',
+    credentials: 'same-origin',
+    signal: options.signal ?? AbortSignal.timeout(url === '/api/auth/status' ? 8000 : 180000),
   });
 
   if (res.status === 401 && !url.startsWith('/api/auth/')) {
-    inMemoryToken = null;
     window.dispatchEvent(new CustomEvent('oxinvo:unauthorized'));
   }
 
-  const text = await res.text();
-  let data: unknown = {};
-  try {
-    data = text ? JSON.parse(text) : {};
-  } catch {
-    data = { error: text };
+  if (!res.headers.get('content-type')?.includes('application/json')) {
+    throw new Error('Backend Offline');
   }
+  const data: unknown = await res.json();
 
   if (!res.ok) {
     const errMsg =
