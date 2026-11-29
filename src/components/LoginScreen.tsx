@@ -116,11 +116,15 @@ export function LoginScreen({
           </p>
         </div>
 
-        {offline && (
+        {offline ? (
           <div role="status" className="mb-5 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950">
             Backend Offline
             <button type="button" onClick={onRetry} className="ml-3 underline">Yenidən yoxla</button>
           </div>
+        ) : (
+          <p role="status" className="mb-5 text-center text-sm font-medium text-emerald-700 dark:text-emerald-400">
+            Backend Online
+          </p>
         )}
 
         {error && (

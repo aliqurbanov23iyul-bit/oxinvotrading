@@ -4,11 +4,15 @@
   "installCommand": "npm ci --no-audit --no-fund",
   "buildCommand": "npm run build",
   "outputDirectory": "dist",
-  "functions": { "api/[...path].ts": { "maxDuration": 120 } },
+  "functions": { "api/proxy.ts": { "maxDuration": 120 } },
   "rewrites": [
+    { "source": "/api/:path((?!proxy$).+)", "destination": "/api/proxy?__oxinvo_path=:path" },
     { "source": "/((?!assets/|api/).*)", "destination": "/index.html" }
   ],
   "headers": [
+    { "source": "/", "headers": [
+      { "key": "Cache-Control", "value": "no-cache" }
+    ] },
     { "source": "/:path*", "headers": [
       { "key": "X-Content-Type-Options", "value": "nosniff" },
       { "key": "Referrer-Policy", "value": "same-origin" },

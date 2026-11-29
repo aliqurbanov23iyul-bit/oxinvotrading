@@ -1,7 +1,11 @@
-export async function apiFetch<T = unknown>(
+export async function apiRequest(
   url: string,
   options: RequestInit = {}
-): Promise<T> {
+): Promise<Response> {
+  const target = new URL(url, window.location.origin);
+  if (!url.startsWith('/api/') || target.origin !== window.location.origin || !target.pathname.startsWith('/api/')) {
+    throw new Error('API requests must use a same-origin /api/ path.');
+  }
   const headers = new Headers(options.headers || {});
   if (!headers.has('Content-Type') && options.body && typeof options.body === 'string') {
     headers.set('Content-Type', 'application/json');
@@ -12,15 +16,24 @@ export async function apiFetch<T = unknown>(
     ...options,
     headers,
     credentials: 'same-origin',
-    signal: options.signal ?? AbortSignal.timeout(url === '/api/auth/status' ? 8000 : 180000),
+    mode: 'same-origin',
+    cache: 'no-store',
+    redirect: 'error',
+    signal: options.signal ?? AbortSignal.timeout(
+      target.pathname === '/api/health' || target.pathname.startsWith('/api/auth/') ? 8000 : 180000
+    ),
   });
 
-  if (res.status === 401 && !url.startsWith('/api/auth/')) {
+  if (res.status === 401 && !target.pathname.startsWith('/api/auth/')) {
     window.dispatchEvent(new CustomEvent('oxinvo:unauthorized'));
   }
+  return res;
+}
 
+export async function apiFetch<T = unknown>(url: string, options: RequestInit = {}): Promise<T> {
+  const res = await apiRequest(url, options);
   if (!res.headers.get('content-type')?.includes('application/json')) {
-    throw new Error('Backend Offline');
+    throw new Error(`API cavabı JSON formatında deyil (HTTP ${res.status}).`);
   }
   const data: unknown = await res.json();
 
@@ -35,6 +48,15 @@ export async function apiFetch<T = unknown>(
   }
 
   return data as T;
+}
+
+export async function checkBackendHealth(): Promise<boolean> {
+  try {
+    const response = await apiFetch<{ status?: string }>('/api/health');
+    return response?.status === 'online';
+  } catch {
+    return false;
+  }
 }
 
 export function formatPrice(val: number | null | undefined): string {

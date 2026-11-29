@@ -10,7 +10,14 @@ function offline() {
 export default {
   async fetch(request: Request): Promise<Response> {
     const incoming = new URL(request.url);
-    if (!incoming.pathname.startsWith('/api/')) return new Response(null, { status: 404 });
+    const rewrittenPath = incoming.searchParams.get('__oxinvo_path');
+    const pathname = incoming.pathname === '/api/proxy' && rewrittenPath
+      ? '/api/' + rewrittenPath
+      : incoming.pathname;
+    incoming.searchParams.delete('__oxinvo_path');
+    if (!pathname.startsWith('/api/') || pathname === '/api/proxy') {
+      return new Response(null, { status: 404 });
+    }
     if (!['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'].includes(request.method)) {
       return new Response(null, { status: 405, headers: { allow: 'GET, HEAD, POST, PUT, PATCH, DELETE' } });
     }
@@ -20,7 +27,8 @@ export default {
       if (origin.protocol !== 'https:' || origin.host !== 'api.oxinvo.com' ||
           origin.username || origin.password || origin.pathname !== '/' || origin.search || origin.hash) return offline();
       upstream = new URL(origin.origin);
-      upstream.pathname = incoming.pathname;
+      upstream.pathname = pathname;
+      if (!upstream.pathname.startsWith('/api/')) return new Response(null, { status: 404 });
       upstream.search = incoming.search;
     } catch {
       return offline();
@@ -31,7 +39,7 @@ export default {
       const value = request.headers.get(key);
       if (value !== null) headers.set(key, value);
     }
-    const shortRequest = incoming.pathname === '/api/health' || incoming.pathname.startsWith('/api/auth/');
+    const shortRequest = upstream.pathname === '/api/health' || upstream.pathname.startsWith('/api/auth/');
     try {
       const response = await fetch(upstream, {
         method: request.method, headers, redirect: 'manual',

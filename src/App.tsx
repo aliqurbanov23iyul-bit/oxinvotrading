@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { ToastProvider } from './components/ToastProvider';
 import { LoginScreen } from './components/LoginScreen';
 import { LayoutShell, type NavSection } from './components/LayoutShell';
@@ -10,7 +10,7 @@ import { SignalsView } from './views/SignalsView';
 import { PaperTradingView } from './views/PaperTradingView';
 import { SystemLogsView } from './views/SystemLogsView';
 import { SettingsView } from './views/SettingsView';
-import { apiFetch } from './lib/api';
+import { apiFetch, checkBackendHealth } from './lib/api';
 
 const sections: NavSection[] = ['dashboard', 'telegram', 'market', 'ai', 'signals', 'paper', 'logs', 'settings'];
 
@@ -19,8 +19,6 @@ function getSection(): NavSection {
 }
 
 interface AuthState {
-  loading: boolean;
-  offline: boolean;
   authenticated: boolean;
   username: string;
 }
@@ -34,12 +32,13 @@ export default function App() {
     }
   });
   const [section, setSection] = useState<NavSection>(getSection);
+  const [backendOnline, setBackendOnline] = useState<boolean | null>(null);
   const [auth, setAuth] = useState<AuthState>({
-    loading: true,
-    offline: false,
     authenticated: false,
     username: '',
   });
+  const checkId = useRef(0);
+  const authVersion = useRef(0);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -55,64 +54,69 @@ export default function App() {
     }
   }, [darkMode]);
 
-  const refreshAuthStatus = async () => {
-    try {
-      const res = await apiFetch<{
-        authenticated: boolean;
-        username: string | null;
-      }>('/api/auth/status');
-      setAuth({
-        loading: false,
-        offline: false,
-        authenticated: res.authenticated,
-        username: res.username || '',
+  const refreshStatus = useCallback(() => {
+    const id = ++checkId.current;
+    const version = authVersion.current;
+    void checkBackendHealth().then((online) => {
+      if (id === checkId.current) setBackendOnline(online);
+    });
+    void apiFetch<{ authenticated: boolean; username: string | null }>('/api/auth/status')
+      .then((session) => {
+        if (id !== checkId.current || version !== authVersion.current) return;
+        setAuth(session?.authenticated === true && typeof session.username === 'string'
+          ? { authenticated: true, username: session.username }
+          : { authenticated: false, username: '' });
+      })
+      .catch(() => {
+        // Session lookup does not determine backend availability.
       });
-    } catch {
-      setAuth({ loading: false, offline: true, authenticated: false, username: '' });
-    }
-  };
+  }, []);
 
   useEffect(() => {
-    refreshAuthStatus();
+    refreshStatus();
     const onUnauth = () => {
+      authVersion.current++;
       setAuth((prev) => ({ ...prev, authenticated: false, username: '' }));
     };
     const onPopState = () => setSection(getSection());
-    const interval = window.setInterval(refreshAuthStatus, 20_000);
+    const interval = window.setInterval(refreshStatus, 20_000);
     window.addEventListener('oxinvo:unauthorized', onUnauth);
     window.addEventListener('popstate', onPopState);
     return () => {
+      checkId.current++;
       window.clearInterval(interval);
       window.removeEventListener('oxinvo:unauthorized', onUnauth);
       window.removeEventListener('popstate', onPopState);
     };
-  }, []);
+  }, [refreshStatus]);
 
   const handleLogout = async () => {
+    authVersion.current++;
     try {
       await apiFetch('/api/auth/logout', { method: 'POST' });
     } catch {
-      setAuth({ loading: false, offline: true, authenticated: false, username: '' });
-      return;
+      void checkBackendHealth().then(setBackendOnline);
     }
+    authVersion.current++;
     setAuth((prev) => ({ ...prev, authenticated: false, username: '' }));
   };
 
   return (
     <ToastProvider>
-      {auth.loading ? (
+      {backendOnline === null ? (
         <div className="min-h-screen bg-[#F4F6F9] dark:bg-[#0B1120] flex items-center justify-center text-sm text-slate-500">
           OXINVO yüklənir...
         </div>
-      ) : !auth.authenticated ? (
+      ) : !auth.authenticated || !backendOnline ? (
         <LoginScreen
-          offline={auth.offline}
-          onRetry={refreshAuthStatus}
+          offline={!backendOnline}
+          onRetry={refreshStatus}
           darkMode={darkMode}
           onToggleTheme={() => setDarkMode((d) => !d)}
-          onAuthenticated={(username) =>
-            setAuth({ loading: false, offline: false, authenticated: true, username })
-          }
+          onAuthenticated={(username) => {
+            authVersion.current++;
+            setAuth({ authenticated: true, username });
+          }}
         />
       ) : (
         <LayoutShell

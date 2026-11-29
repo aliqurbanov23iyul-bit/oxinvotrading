@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import proxy from '../api/[...path]';
+import proxy from '../api/proxy';
 
 test('proxy forwards configured HTTPS API requests and preserves host-only cookies', async (t) => {
   process.env.API_UPSTREAM_URL = 'https://api.oxinvo.com';
@@ -15,13 +15,21 @@ test('proxy forwards configured HTTPS API requests and preserves host-only cooki
       'set-cookie': '__Host-oxinvo_session=fixture; Path=/; HttpOnly; Secure; SameSite=Strict',
     } });
   });
-  const response = await proxy.fetch(new Request('https://oxinvo.com/api/auth/login?from=test', {
+  const response = await proxy.fetch(new Request('https://oxinvo.com/api/proxy?__oxinvo_path=auth%2Flogin&from=test', {
     method: 'POST', headers: { origin: 'https://oxinvo.com', 'content-type': 'application/json',
       'x-requested-with': 'OXINVO', 'x-forwarded-for': '192.0.2.1' }, body: '{}',
   }));
   assert.equal(response.status, 200);
   assert.match(response.headers.getSetCookie()[0], /HttpOnly; Secure; SameSite=Strict/);
   assert.equal(response.headers.get('cache-control'), 'no-store');
+});
+
+test('proxy rejects a rewritten path outside the API prefix', async (t) => {
+  process.env.API_UPSTREAM_URL = 'https://api.oxinvo.com';
+  const upstreamFetch = t.mock.method(globalThis, 'fetch', async () => Response.json({}));
+  const response = await proxy.fetch(new Request('https://oxinvo.com/api/proxy?__oxinvo_path=..%2Felsewhere'));
+  assert.equal(response.status, 404);
+  assert.equal(upstreamFetch.mock.callCount(), 0);
 });
 
 test('proxy returns HTTP 503 when the origin is invalid or the tunnel fails', async (t) => {
