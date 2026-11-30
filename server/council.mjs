@@ -106,10 +106,10 @@ export function createCouncil(db,{profile,key,fetcher=fetch,now=Date.now}={}) {
       return true;
     });
   }
-  async function request(url,options,deadline) {
+  async function request(url,options,deadline,maxWait=7000) {
     const remaining=deadline-now();
     if(remaining<=0)throw Error('AI vaxt həddi');
-    const response=await fetcher(url,{...options,redirect:'error',signal:AbortSignal.timeout(Math.min(7000,remaining))});
+    const response=await fetcher(url,{...options,redirect:'error',signal:AbortSignal.timeout(Math.min(maxWait,remaining))});
     if(!response.ok) {
       const error=Error('Provider HTTP '+response.status);
       error.status=response.status;
@@ -139,10 +139,10 @@ export function createCouncil(db,{profile,key,fetcher=fetch,now=Date.now}={}) {
         !item.remote_host&&!item.remote_model&&typeof item.digest==='string'&&item.size>0);
       if(!installed)return '';
       endpoint=localUrl+'/api/chat';
-      payload={model:model.model,messages,stream:false,keep_alive:0,options:{num_ctx:4096,num_predict:360,temperature:0.2}};
+      payload={model:model.model,messages,stream:false,keep_alive:"2m",options:{num_ctx:4096,num_predict:160,temperature:0.2}};
     }
     if(!take(model))return '';
-    const result=await request(endpoint,{method:'POST',headers,body:JSON.stringify(payload)},deadline);
+    const result=await request(endpoint,{method:'POST',headers,body:JSON.stringify(payload)},deadline,model.provider==="ollama"?18000:7000);
     return asText(model.provider==='openrouter'?result.choices?.[0]?.message?.content:result.message?.content);
   }
   async function run(role,context,peers,deadline,{localOnly=false,messages=[]}={}) {
@@ -211,7 +211,7 @@ export function createCouncil(db,{profile,key,fetcher=fetch,now=Date.now}={}) {
       return {id:Number(id),...report};
     },
     async chat(context,messages) {
-      return run('chat',context,[],now()+14000,{messages});
+      return run('chat',context,[],now()+22000,{messages});
     }
   };
 }

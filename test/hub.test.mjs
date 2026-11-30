@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {database} from '../server/db.mjs';
 import {createCouncil} from '../server/council.mjs';
-import {gateway} from '../api/[...path].mjs';
+import {gateway} from '../api/gateway.js';
 
 const context={symbol:'BTCUSDT',timeframe:'15m',market:{fresh:true,direction:'SHORT',score:91,stop:100},news:[]};
 const model=(name,priority=1,limit=3)=>({provider:'openrouter',model:name,enabled:true,priority,limit});
@@ -78,7 +78,7 @@ test('Vercel API forwards the session and CSRF only to the tunnel and preserves 
   return new Response('{"authenticated":true}',{headers:{'content-type':'application/json','set-cookie':'oxinvo_session=test; Secure; HttpOnly; SameSite=Strict'}});
  });
  const r=result();
- await handle({url:'/api/auth/login',method:'POST',headers:{'content-type':'application/json',cookie:'oxinvo_session=test',
+ await handle({url:'/api/gateway?__oxinvo_route=auth%2Flogin',method:'POST',headers:{'content-type':'application/json',cookie:'oxinvo_session=test',
   origin:'https://oxinvo.com','x-csrf-token':'example','cf-connecting-ip':'1.2.3.4'},body:{username:'admin'}},r);
  assert.equal(r.code,200);assert.match(r.headers['Set-Cookie'][0],/Secure; HttpOnly; SameSite=Strict/);
 });

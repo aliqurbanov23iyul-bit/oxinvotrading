@@ -1,7 +1,7 @@
 export default [
   {ignores:['**/node_modules/**','dist/**','runtime/**','data/**','backups/**']},
   {
-    files:['**/*.mjs'],
+    files:['**/*.mjs','api/**/*.js'],
     languageOptions:{
       ecmaVersion:'latest',
       sourceType:'module',

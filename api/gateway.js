@@ -11,7 +11,10 @@ export function gateway(fetcher=fetch) {
   return async function handle(req,res) {
     res.setHeader('Cache-Control','no-store, private');
     const url=new URL(req.url,'https://oxinvo.com');
-    if(!/^\/api(?:\/[a-z0-9_-]+)+\/?$/i.test(url.pathname))return res.status(404).json({error:'API route not found'});
+    const captured=url.searchParams.getAll('__oxinvo_route').at(-1);
+    const path=url.pathname==='/api/gateway'&&captured?'/api/'+captured:url.pathname;
+    if(captured)url.searchParams.delete('__oxinvo_route');
+    if(!/^\/api(?:\/[a-z0-9_-]+)+\/?$/i.test(path))return res.status(404).json({error:'API route not found'});
     if(!methods.has(req.method))return res.status(405).json({error:'Method not allowed'});
     const headers={accept:'application/json'};
     for(const key of inbound)if(typeof req.headers[key]==='string')headers[key]=req.headers[key];
@@ -22,9 +25,9 @@ export function gateway(fetcher=fetch) {
     const body=write&&req.body!==undefined?(typeof req.body==='string'?req.body:JSON.stringify(req.body)):undefined;
     if(body&&Buffer.byteLength(body)>32768)return res.status(413).json({error:'Request too large'});
     try {
-      const response=await fetcher(new URL(url.pathname+url.search,origin),{
+      const response=await fetcher(new URL(path+url.search,origin),{
         method:req.method,headers,body,redirect:'manual',
-        signal:AbortSignal.timeout(url.pathname==='/api/health'?3500:55000)
+        signal:AbortSignal.timeout(path==='/api/health'?3500:55000)
       });
       if(req.method==='HEAD'&&response.ok)return res.status(response.status).end();
       if(response.status>=500||!response.headers.get('content-type')?.toLowerCase().startsWith('application/json'))return offline(res);
