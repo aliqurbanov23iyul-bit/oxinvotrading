@@ -1,0 +1,40 @@
+const origin='https://api.oxinvo.com';
+const methods=new Set(['GET','HEAD','POST','PUT','DELETE','PATCH']);
+const inbound=['cookie','origin','content-type','x-csrf-token'];
+const outbound=['content-type','retry-after','www-authenticate'];
+
+function offline(res) {
+  return res.status(503).json({status:'offline',error:'Lokal OXINVO backend hazırda əlçatmazdır.'});
+}
+
+export function gateway(fetcher=fetch) {
+  return async function handle(req,res) {
+    res.setHeader('Cache-Control','no-store, private');
+    const url=new URL(req.url,'https://oxinvo.com');
+    if(!/^\/api(?:\/[a-z0-9_-]+)+\/?$/i.test(url.pathname))return res.status(404).json({error:'API route not found'});
+    if(!methods.has(req.method))return res.status(405).json({error:'Method not allowed'});
+    const headers={accept:'application/json'};
+    for(const key of inbound)if(typeof req.headers[key]==='string')headers[key]=req.headers[key];
+    const write=!['GET','HEAD'].includes(req.method);
+    if(write&&req.body!==undefined&&!headers['content-type']?.toLowerCase().startsWith('application/json')) {
+      return res.status(415).json({error:'Expected application/json'});
+    }
+    const body=write&&req.body!==undefined?(typeof req.body==='string'?req.body:JSON.stringify(req.body)):undefined;
+    if(body&&Buffer.byteLength(body)>32768)return res.status(413).json({error:'Request too large'});
+    try {
+      const response=await fetcher(new URL(url.pathname+url.search,origin),{
+        method:req.method,headers,body,redirect:'manual',
+        signal:AbortSignal.timeout(url.pathname==='/api/health'?3500:55000)
+      });
+      if(req.method==='HEAD'&&response.ok)return res.status(response.status).end();
+      if(response.status>=500||!response.headers.get('content-type')?.toLowerCase().startsWith('application/json'))return offline(res);
+      const payload=await response.text();
+      for(const key of outbound)if(response.headers.get(key))res.setHeader(key,response.headers.get(key));
+      const cookies=response.headers.getSetCookie();
+      if(cookies.length)res.setHeader('Set-Cookie',cookies);
+      return res.status(response.status).send(payload);
+    }catch{return offline(res);}
+  };
+}
+export default gateway();
+

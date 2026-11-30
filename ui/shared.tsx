@@ -17,7 +17,7 @@ export function Card({title,children,action=null}:{title:React.ReactNode;childre
 export function Field({label,children}){return <label><span>{label}</span>{children}</label>;}
 export function Table({columns,rows,empty='—'}){return <div className="table"><table><thead><tr>{columns.map((c,i)=><th key={i}>{c}</th>)}</tr></thead><tbody>{rows.length?rows.map((r,i)=><tr key={i}>{r.map((v,j)=><td key={j}>{v??'—'}</td>)}</tr>):<tr><td colSpan={columns.length} className="empty">{empty}</td></tr>}</tbody></table></div>;}
 export function Stat({label,value,sub='',tone=''}){return <article className="stat"><span>{label}</span><strong className={tone}>{value}</strong><small>{sub}</small></article>;}
-export function Badge({value}){return <span className={'badge '+(['online','ok','LONG'].includes(value)?'pos':['offline','unavailable','SHORT'].includes(value)?'neg':'')}>{value||'—'}</span>;}
+export function Badge({value}){return <span className={'badge '+(['online','Onlayn','ok','LONG','Aktiv'].includes(value)?'pos':['offline','OFFLINE','unavailable','SHORT'].includes(value)?'neg':'')}>{value||'—'}</span>;}
 
 const LazyChart=React.lazy(()=>import('./chart'));
 export function Chart(props:React.ComponentProps<typeof LazyChart>) {

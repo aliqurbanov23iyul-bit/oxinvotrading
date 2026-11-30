@@ -31,7 +31,7 @@ export function auth(app, db, config) {
     db.prepare('INSERT OR IGNORE INTO admin VALUES(1,?,?)').run(config.ADMIN_USERNAME, config.ADMIN_PASSWORD_HASH);
   }
   const hosts = new Set((config.APP_ORIGINS || 'http://127.0.0.1:3000,https://oxinvo.com').split(',').map(x => x.trim()));
-  const secure = req => req.hostname === 'oxinvo.com' || req.secure;
+  const secure = req => req.hostname === 'oxinvo.com' || req.get('origin') === 'https://oxinvo.com' || req.secure;
   const cookieOptions = req => ({ httpOnly: true, sameSite: 'strict', secure: secure(req), path: '/' });
   app.use('/api', (req, res, next) => {
     res.set('Cache-Control','no-store');

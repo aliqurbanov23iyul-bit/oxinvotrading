@@ -207,3 +207,20 @@ test('Telegram validates upstream responses and sends tests only to the configur
   await assert.rejects(bot.test(),error=>error.message==='Telegram network unavailable'&&!error.message.includes(fakeToken));
   assert.equal(telegramAllowed({chat:{id:501,type:'private'},from:{id:500}},['500','501']),false);
 });
+
+test('Council routes are private, reject missing CSRF and keep Paper Trading untouched',async t=>{
+  const x=openApp();t.after(()=>x.close());
+  assert.equal((await request(x.app,'/api/ai/config')).status,401);
+  const session=await login(x.app);
+  const headers={origin,cookie:session.cookie,'x-csrf-token':session.json().csrf};
+  const call=(path,method,body)=>request(x.app,path,{method,body,headers});
+  const config=(await call('/api/ai/config','GET')).json();
+  assert.deepEqual(config.models,[]);
+  const noCsrf=await request(x.app,'/api/system/scanner',{method:'PUT',headers:{origin,cookie:session.cookie},body:{enabled:false}});
+  assert.equal(noCsrf.status,403);
+  assert.equal((await call('/api/ai/reports','POST',{symbol:'BTCUSDT',timeframe:'15m',mode:'UNKNOWN'})).status,400);
+  assert.deepEqual((await call('/api/ai/reports','GET')).json(),[]);
+  const before=(await call('/api/paper','GET')).json();
+  assert.equal((await call('/api/system/scanner','PUT',{enabled:false})).json().enabled,false);
+  assert.deepEqual((await call('/api/paper','GET')).json(),before);
+});

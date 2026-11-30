@@ -1,4 +1,5 @@
 import express from 'express';
+import {aiRoutes} from './ai-routes.mjs';
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -178,6 +179,7 @@ export function createApp({dbPath=resolve(root,'data/oxinvo.sqlite'),overrides={
   const route=(method,path,handler)=>app[method]('/api'+path,async(req,res,next)=>{
     try {res.json(await handler(req));} catch(error) {if(error.code?.startsWith('ERR_SQLITE')) return next(error);res.status(serviceError(error)).json({error:error.message});}
   });
+  aiRoutes({db,profile:process.env.LOCALAPPDATA,key:cfg.OXINVO_AI_MASTER_KEY,route,analyze,queryNews,setEnabled,settings});
   const id=value=>validated(resourceId,value,'Invalid ID');
   route('get','/system/status',status);
   route('get','/system/logs',()=>db.prepare('SELECT level,message,at FROM logs ORDER BY id DESC LIMIT 100').all());
