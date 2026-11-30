@@ -9,7 +9,7 @@
   "scripts": {
     "build": "vite build",
     "typecheck": "tsc --noEmit",
-    "test": "node --test",
+    "test": "node --test test/*.test.mjs",
     "start": "node server/main.mjs",
     "lint": "eslint --max-warnings 0 api server scripts test eslint.config.mjs"
   },

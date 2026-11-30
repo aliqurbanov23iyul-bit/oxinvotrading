@@ -45,7 +45,7 @@ export function telegramAllowed(message,ids) {
   return message?.chat?.type==='private' && !message?.from?.is_bot &&
     Number.isSafeInteger(userId) && userId>0 && message.chat.id===userId && ids.includes(String(userId));
 }
-export function telegram(db,config,settings,commands,{fetcher=fetch,callback,commandMenu=[],error:renderError}={}) {
+export function telegram(db,config,settings,commands,{fetcher=fetch,callback,commandMenu=[],error:renderError,plain}={}) {
   const state={status:config.TELEGRAM_BOT_TOKEN?'waiting':'unconfigured',last:null,error:null};
   const token=config.TELEGRAM_BOT_TOKEN;
   let active=false, stopped=false, offset=0, controller, timer, lastTest=0;
@@ -94,13 +94,16 @@ export function telegram(db,config,settings,commands,{fetcher=fetch,callback,com
     }
     const message=update.message;
     if(!telegramAllowed(message,settings().telegramIds)||typeof message.text!=='string')return;
-    const match=/^\/([a-z_]+)(?:@([a-z0-9_]+))?(?:\s+(\S+))?/i.exec(message.text.trim());
+    const text=message.text.trim();
+    const match=/^\/([a-z_]+)(?:@([a-z0-9_]+))?(?:\s+([\s\S]+))?$/i.exec(text);
     const key=match?.[1].toLowerCase();
-    if(!key||!Object.hasOwn(commands,key)||(match[2]&&state.username&&match[2].toLowerCase()!==state.username.toLowerCase()))return;
+    if(key&&(!Object.hasOwn(commands,key)||(match[2]&&state.username&&match[2].toLowerCase()!==state.username.toLowerCase())))return;
+    if(!key&&(text.startsWith('/')||!plain||!text))return;
     let output;
-    try {output=await commands[key](match[3]);}
+    const full=['ask','fast','smart','council','auto'].includes(key);
+    try {output=key?await commands[key](full?match[3]:match[3]?.split(/\s+/)[0]):await plain(text);}
     catch {output=renderError?.()??'Sorğu tamamlanmadı.';}
-    if(active&&telegramAllowed(message,settings().telegramIds))await send(String(message.chat.id),output);
+    if(output&&active&&telegramAllowed(message,settings().telegramIds))await send(String(message.chat.id),output);
   }
   async function poll() {
     if(!active)return;

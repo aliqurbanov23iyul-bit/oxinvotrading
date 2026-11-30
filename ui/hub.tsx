@@ -2,12 +2,13 @@ import React,{useEffect,useState} from 'react';
 import {ArrowUpRight,BrainCircuit,Cpu,RefreshCw,ShieldCheck} from 'lucide-react';
 import {api,ApiError,Badge,Card,date,Field,frames,price} from './shared';
 import {PairPicker,usePairs} from './market-desk';
+import {AiOperations,type Provider} from './ai-operations';
 import './hub.css';
 
 type Note={role:string;label:string;source:string;model:string|null;text:string};
-type Report={id:number;symbol:string;timeframe:string;mode:string;created:number;market:any;conclusion:Note;notes:Note[];news:{title:string;source:string;at:number}[]};
+type Report={id:number;requested?:string;decision?:{reason:string;rr?:number;paperSize?:number};symbol:string;timeframe:string;mode:string;created:number;market:any;conclusion:Note;notes:Note[];news:{title:string;source:string;at:number}[]};
 type Model={id:number;provider:string;model:string;enabled:number;priority:number;daily_limit:number;used:number;warm:string|null;cooldown:number};
-type Config={models:Model[];roles:Record<string,string>;assignments:Record<string,number>;keys:{openrouter:boolean}};
+type Config={models:Model[];roles:Record<string,string>;assignments:Record<string,number>;keys:Record<string,boolean>;providers:Provider[]};
 type Message={role:'user'|'assistant';content:string};
 type T=(en:string,az:string)=>string;
 type Props={page:string;expire:()=>void;t:T};
@@ -32,9 +33,9 @@ function Agent({note,t}:{note:Note;t:T}){
 function ReportView({report,t}:{report:Report;t:T}){
  const m=report.market;
  return <div className="hub-stack"><Card title={report.symbol+' · '+report.timeframe} action={<Badge value={m.direction??'WAIT'}/>}>
-  <div className="hub-meta">{report.mode} · {date(report.created)} · {m.fresh?t('Fresh candles verified','Aktual şamlar təsdiqlənib'):t('Fresh Binance candles were not verified','Aktual Binance şamları təsdiqlənməyib')}</div>
-  <div className="hub-risk"><ShieldCheck size={19}/><div><strong>{t('Deterministic analysis','Deterministik analiz')}</strong><p>Bal {m.score??'–'} · Giriş {Array.isArray(m.entryZone)?m.entryZone.map(price).join(' – '):price(m.entry)} · Stop {price(m.stop)} · Hədəflər {Array.isArray(m.targets)?m.targets.map(price).join(' / '):'–'}</p>{m.reasons?.map((item:string,i:number)=><p key={i}>{item}</p>)}</div></div>
-  <Agent note={report.conclusion} t={t}/>
+  <div className="hub-meta">{report.mode} {report.requested==='AUTO'&&'(AUTO)'} · {date(report.created)} · {m.fresh?t('Fresh candles verified','Aktual şamlar təsdiqlənib'):t('Fresh Binance candles were not verified','Aktual Binance şamları təsdiqlənməyib')}</div>
+  <div className="hub-risk"><ShieldCheck size={19}/><div><strong>{t('Deterministic analysis','Deterministik analiz')}</strong><p>Bal {m.score??'–'} · {m.direction!=='WAIT'&&<>Giriş {Array.isArray(m.entryZone)?m.entryZone.map(price).join(' – '):price(m.entry)} · Stop {price(m.stop)} · Hədəflər {Array.isArray(m.targets)?m.targets.map(price).join(' / '):'–'}</>}</p>{m.reasons?.map((item:string,i:number)=><p key={i}>{item}</p>)}</div></div>
+  {report.decision&&<p className="muted">{report.decision.reason}{report.decision.rr!==undefined&&' · R/R '+report.decision.rr.toFixed(2)}{typeof report.decision.paperSize==='number'&&' · Paper size '+report.decision.paperSize.toPrecision(5)}</p>}<Agent note={report.conclusion} t={t}/>
  </Card>{report.notes.length>0&&<Card title={t('Agent notes','Agentlərin qeydləri')}><div className="hub-agents">{report.notes.map(note=><Agent key={note.role} note={note} t={t}/>)}</div></Card>}
  {report.news.length>0&&<Card title={t('Recent news referenced','İstinad edilən son xəbərlər')}>{report.news.map((n,i)=><p key={i}>{n.title} <small> · {n.source} · {date(n.at)}</small></p>)}</Card>}</div>;
 }
@@ -75,13 +76,7 @@ export function AIHub({page,expire,t}:Props){
     </div>)}
     <ModelForm submit={data=>save('model',data)} busy={busy} t={t}/>
    </Card>
-   <Card title={t('OpenRouter key','OpenRouter açarı')} action={<Badge value={config.keys.openrouter?t('Configured','Konfiqurasiya edilib'):t('No key','Açar yoxdur')}/>}>
-    <form className="hub-fields" onSubmit={e=>{e.preventDefault();const form=e.currentTarget;const key=new FormData(form).get('apiKey');form.reset();save('key',{key});}}>
-     <Field label={t('API key','API açarı')}><input name="apiKey" type="password" autoComplete="off" minLength={24} maxLength={300} required/></Field>
-     <button className="primary" disabled={busy}>{t('Save key','Açarı yadda saxla')}</button>
-     {config.keys.openrouter&&<button type="button" onClick={()=>save('key',{key:null})} disabled={busy}>{t('Remove key','Açarı sil')}</button>}
-    </form>
-   </Card>
+   <AiOperations providers={config.providers??[]} keys={config.keys} save={data=>save('key',data)} busy={busy} onError={fail} t={t}/>
    <Card title={t('Agent assignments','Agent təyinatları')}><div className="hub-fields">{Object.entries(config.roles).map(([role,label])=>
     <Field key={role} label={label}><select disabled={busy} value={config.assignments[role]??''} onChange={e=>save('assignment',{role,id:Number(e.target.value)||null})}><option value="">{t('Priority order','Prioritet sırası')}</option>{config.models.map(model=><option key={model.id} value={model.id} disabled={!model.enabled}>{model.model}</option>)}</select></Field>)}</div></Card>
   </>}</div>;
@@ -99,7 +94,7 @@ export function AIHub({page,expire,t}:Props){
  return <div className="hub-stack">{errorMessage}<Card title={t('New AI Council report','Yeni AI Council hesabatı')} action={<BrainCircuit size={22}/>}>
   <form onSubmit={e=>{e.preventDefault();void run(async()=>{const result:Report=await api('/ai/reports','POST',{symbol,timeframe,mode});setReport(result);setHistory(old=>[result,...old].slice(0,20));});}}>
    {selection}
-   <div className="hub-modes" aria-label={t('Analysis mode','Analiz rejimi')}>{[['FAST',t('Local rules','Lokal qaydalar')],['SMART',t('Director summary','Direktor xülasəsi')],['COUNCIL',t('Five-agent review','Beş agentin icmalı')]].map(([value,label])=><button type="button" key={value} aria-pressed={mode===value} onClick={()=>setMode(value)}><strong>{value}</strong><small>{label}</small></button>)}</div>
+   <div className="hub-modes" aria-label={t('Analysis mode','Analiz rejimi')}>{[['FAST',t('One model','Bir model')],['SMART',t('Independent review','Müstəqil yoxlama')],['COUNCIL',t('Eight roles','Səkkiz rol')],['AUTO',t('Budget-aware mode','Limitə uyğun rejim')]].map(([value,label])=><button type="button" key={value} aria-pressed={mode===value} onClick={()=>setMode(value)}><strong>{value}</strong><small>{label}</small></button>)}</div>
    <button className="primary" disabled={busy}>{busy?t('Preparing report…','Hesabat hazırlanır…'):t('Run analysis','Analiz et')}</button>
   </form>
  </Card>{report&&<ReportView report={report} t={t}/>}{history.length>0&&<Card title={t('Recent reports','Son hesabatlar')}><div className="hub-links">{history.map(item=><button key={item.id} type="button" onClick={()=>setReport(item)}>{item.symbol} · {item.timeframe} · {item.mode} · {date(item.created)}</button>)}</div></Card>}</div>;

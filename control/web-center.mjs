@@ -134,7 +134,7 @@ export function createRuntime({directory=root,profile=process.env.LOCALAPPDATA,p
       const local=matches(state,report),data=local?bridgeStatus(state):null;
       return {backend:local?'online':report?'unverified':alive(pid())?'waiting':'offline',bridge:Boolean(data),
         scanner:data?.scanner,enabled:data?.enabled,telegram:data?.telegram,binanceRest:data?.binanceRest,
-        binanceSocket:data?.binanceSocket,newsCount:data?.newsCount,news:data?.news,sqlite:data?.sqlite,
+        binanceSocket:data?.binanceSocket,newsCount:data?.newsCount,news:data?.news,sqlite:data?.sqlite,ai:data?.ai,
         log:recentLog(join(runtime,'backend.log'))};
     }
   };

@@ -4,7 +4,7 @@ import {database} from '../server/db.mjs';
 import {createCouncil} from '../server/council.mjs';
 import {gateway} from '../api/gateway.js';
 
-const context={symbol:'BTCUSDT',timeframe:'15m',market:{fresh:true,direction:'SHORT',score:91,stop:100},news:[]};
+const context={symbol:'BTCUSDT',timeframe:'15m',market:{fresh:true,direction:'SHORT',score:91,entry:90,stop:100,targets:[70,60,50]},news:[]};
 const model=(name,priority=1,limit=3)=>({provider:'openrouter',model:name,enabled:true,priority,limit});
 const secret='test-key_abcdefghijklmnopqrstuvwxyz';
 const options={key:'f'.repeat(64)};
@@ -39,13 +39,13 @@ test('Free routing, encrypted keys, fallback after 429 and durable daily model l
  assert.ok(!JSON.stringify(c.config()).includes(secret));
  assert.ok(!db.prepare('SELECT encrypted FROM ai_keys').get().encrypted.includes(secret));
  c.saveModel(model('demo/first:free',1));c.saveModel(model('demo/second:free',2,1));
- assert.equal((await c.counsel('SMART',context)).conclusion.model,'demo/second:free');
+ assert.equal((await c.counsel('FAST',context)).conclusion.model,'demo/second:free');
  const again=createCouncil(db,{...options,fetcher});
- assert.equal((await again.counsel('SMART',context)).conclusion.source,'local');
+ assert.equal((await again.counsel('FAST',context)).conclusion.source,'local');
  assert.equal(requests.length,2);
 });
 
-test('Risk sees three council notes and the director sees the risk review',async t=>{
+test('Risk sees the scenarios and critique, and director sees the risk review',async t=>{
  const db=database(':memory:');t.after(()=>db.close());
  const seen=[];
  const c=createCouncil(db,{...options,fetcher:async(_url,init)=>{
@@ -56,9 +56,9 @@ test('Risk sees three council notes and the director sees the risk review',async
  }});
  c.setKey({key:secret});c.saveModel(model('openrouter/free',1,6));
  const report=await c.counsel('COUNCIL',context);
- assert.deepEqual(report.notes.map(n=>n.role),['technical','news','strategy','risk']);
- assert.deepEqual(seen.at(-2),['technical','news','strategy']);
- assert.deepEqual(seen.at(-1),['technical','news','strategy','risk']);
+ assert.deepEqual(report.notes.map(n=>n.role),['technical','news','strategy','bull','bear','critic','risk']);
+ assert.deepEqual(seen.at(-2),['technical','news','strategy','bull','bear','critic']);
+ assert.deepEqual(seen.at(-1),['technical','news','strategy','bull','bear','critic','risk']);
  assert.deepEqual(report.market,context.market);
 });
 
@@ -102,9 +102,9 @@ test('Ollama returns a local model explanation and rejects invented numerical le
    return response({message:{content}});
  }});
  c.saveModel({provider:'ollama',model:installed,enabled:true,priority:1,limit:2});
- assert.equal((await c.counsel('SMART',context)).conclusion.model,installed);
+ assert.equal((await c.counsel('FAST',context)).conclusion.model,installed);
  content='Giriş 999 USDT.';
- const report=await c.counsel('SMART',context);
+ const report=await c.counsel('FAST',context);
  assert.equal(report.conclusion.source,'local');
  assert.deepEqual(report.market,context.market);
 });

@@ -1,6 +1,6 @@
 import express from 'express';
 import {marketQuery} from './universe.mjs';
-import {aiRoutes} from './ai-routes.mjs';
+import {aiRoutes,aiService} from './ai-routes.mjs';
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -60,7 +60,7 @@ export function createApp({dbPath=resolve(root,'data/oxinvo.sqlite'),overrides={
   const alerts=()=>db.prepare('SELECT event,at,status FROM notifications ORDER BY at DESC LIMIT 60').all();
   const snapshots=()=>json(db.prepare('SELECT * FROM snapshots ORDER BY symbol').all());
   const status=()=>({database:db.prepare('PRAGMA quick_check(1)').get().quick_check,market:market.state,telegram:bot.state,scanner,
-    analysis:'local rules',news,fear,now:Date.now(),pid:process.pid});
+    analysis:'OXINVO AI',news,fear,now:Date.now(),pid:process.pid});
   async function analyze(symbol,timeframe,withExplanation=false,knownQuote=null) {
     const [bars,confirm,quote]=await Promise.all([market.candles(symbol,timeframe),market.candles(symbol,higherFrame(timeframe)),knownQuote??(withExplanation?market.quote(symbol).catch(()=>null):null)]);
     const topic={BTCUSDT:'Bitcoin',ETHUSDT:'Ethereum'}[symbol];
@@ -159,8 +159,9 @@ export function createApp({dbPath=resolve(root,'data/oxinvo.sqlite'),overrides={
     else scanner.status='paused';
   };
   const resolveSymbol=s=>{const symbol=(s||'BTCUSDT').toUpperCase().replace('/','');if(!validSymbol(symbol)) throw new Error('Invalid USDT pair');return symbol;};
+  const ai=aiService({db,profile:process.env.LOCALAPPDATA,key:cfg.OXINVO_AI_MASTER_KEY,analyze,queryNews,market,settings});
   const telegramUi=createTelegramUi({
-    settings,status,snapshots,signals:reads,news:queryNews,quote:market.quote,
+    settings,status,snapshots,signals:reads,news:queryNews,quote:market.quote,ai,
     analyze:symbol=>analyze(symbol,'15m',true),paper:()=>trading.snapshot(),symbol:resolveSymbol,setEnabled,
     update:changes=>saveSettings({...settings(),...changes})
   });
@@ -180,7 +181,7 @@ export function createApp({dbPath=resolve(root,'data/oxinvo.sqlite'),overrides={
   const route=(method,path,handler)=>app[method]('/api'+path,async(req,res,next)=>{
     try {res.json(await handler(req));} catch(error) {if(error.code?.startsWith('ERR_SQLITE')) return next(error);res.status(serviceError(error)).json({error:error.message});}
   });
-  aiRoutes({db,profile:process.env.LOCALAPPDATA,key:cfg.OXINVO_AI_MASTER_KEY,route,analyze,queryNews,setEnabled,settings});
+  aiRoutes({service:ai,route,setEnabled,settings});
   const id=value=>validated(resourceId,value,'Invalid ID');
   route('get','/system/status',status);
   route('get','/system/logs',()=>db.prepare('SELECT level,message,at FROM logs ORDER BY id DESC LIMIT 100').all());
@@ -266,7 +267,7 @@ export function createApp({dbPath=resolve(root,'data/oxinvo.sqlite'),overrides={
         const current=settings();
         return {instance,backend:'online',scanner:scanner.status,enabled:current.enabled,
           telegram:bot.state.status,binanceRest:market.state.rest,binanceSocket:market.state.socket,
-          news,newsCount:current.newsSources.length,sqlite:db.prepare('SELECT 1 AS ok').get().ok===1?'online':'unavailable'};
+          news,newsCount:current.newsSources.length,ai:'online',sqlite:db.prepare('SELECT 1 AS ok').get().ok===1?'online':'unavailable'};
       },
       onError:code=>{if(Date.now()-lastError>60000){lastError=Date.now();log('warn','Desktop control unavailable ('+code+')');}}
     });

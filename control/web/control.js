@@ -23,7 +23,7 @@ async function refresh(){
     if(!response.ok)throw new Error((await response.json()).error);
     const state=await response.json();
     csrf=state.csrf;
-    for(const key of ['backend','scanner','telegram','sqlite'])status(key,state[key]);
+    for(const key of ['backend','scanner','telegram','sqlite','ai'])status(key,state[key]);
     const links=[state.binanceRest,state.binanceSocket];
     status('binance',links.every(x=>x==='online')?'online':links.includes('online')?'degraded':state.binanceRest,
       links.some(Boolean)?'REST '+(names[links[0]]||'—')+' · WS '+(names[links[1]]||'—'):'');

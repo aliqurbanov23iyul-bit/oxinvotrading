@@ -27,6 +27,7 @@ export function gateway(fetcher=fetch) {
       url.search=clean.toString();
     }
     if(!/^\/api(?:\/[a-z0-9_-]+)+\/?$/i.test(path))return res.status(404).json({error:'API route not found'});
+    if(/^\/api\/ai\/key\/?$/i.test(path))return res.status(403).json({error:'Configure API keys on the local Windows backend.'});
     if(!methods.has(req.method))return res.status(405).json({error:'Method not allowed'});
     const headers={accept:'application/json'};
     for(const key of inbound)if(typeof req.headers[key]==='string')headers[key]=req.headers[key];

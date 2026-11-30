@@ -69,7 +69,8 @@ const commandsText={
   price:['Canlı qiymət: /price BTCUSDT','Live price: /price BTCUSDT'],news:['Son kripto xəbərləri','Latest crypto news'],
   status:['Sistem vəziyyəti','System status'],settings:['Dil və bildirişlər','Language and notifications'],help:['Əmrlərin izahı','Command guide'],
   positions:['Açıq virtual mövqelər','Open paper positions'],history:['Son virtual əməliyyatlar','Recent virtual trades'],pnl:['Virtual PnL','Virtual PnL'],
-  pause:['Skanı dayandır','Pause scan'],resume:['Skanı davam etdir','Resume scan']
+  pause:['Skanı dayandır','Pause scan'],resume:['Skanı davam etdir','Resume scan'],
+  fast:['Sürətli AI analizi','Fast AI analysis'],smart:['İki mərhələli yoxlama','Two-stage analysis'],council:['AI şurası','AI council'],auto:['Avtomatik AI rejimi','Automatic AI mode'],ask:['AI-yə sual ver','Ask AI']
 };
 
 export function createTelegramUi(deps) {
@@ -99,9 +100,29 @@ export function createTelegramUi(deps) {
     ]);
   };
   const amountLine=(name,n)=>escapeHtml(name)+' '+tag(amount(n))+' USDT';
+  const aiReport=mode=>async text=>{
+    if(!deps.ai)return null;
+    const [pair,frame='15m']=String(text??'BTCUSDT').trim().split(/\s+/);
+    if(!['1m','5m','15m','30m','1h','4h','1d'].includes(frame))throw Error('Invalid timeframe');
+    const result=await deps.ai.report({symbol:deps.symbol(pair),timeframe:frame,mode},language());
+    return screen('🧠 '+result.symbol+' · '+result.mode,[
+      tag(result.decision.direction)+' · '+escapeHtml(result.timeframe),
+      ...result.notes.map(note=>'• '+tag(note.label)+' · '+escapeHtml(limitText(note.text,120))),
+      tag(result.conclusion.model??t('Yerli qaydalar','Local rules')),
+      escapeHtml(limitText(result.conclusion.text,650))
+    ]);
+  };
+  const ask=async text=>{
+    if(!deps.ai||!String(text??'').trim())return null;
+    const content=limitText(text,1200);
+    const pair=content.match(/\b[A-Z0-9]{2,16}USDT\b/i)?.[0];
+    const result=await deps.ai.chat({symbol:deps.symbol(pair),timeframe:'15m',messages:[{role:'user',content}]},language());
+    return screen('💬 OXINVO AI',[tag(result.model??t('Yerli qaydalar','Local rules')),escapeHtml(limitText(result.text,1600))]);
+  };
   const commands={
+    ...(deps.ai?{fast:aiReport('FAST'),smart:aiReport('SMART'),council:aiReport('COUNCIL'),auto:aiReport('AUTO'),ask}:{}),
     start:()=>payload(['✦ '+tag('OXINVO · AI Trading Assistant'),'',t('Canlı bazarı izlə, texniki analizi oxu və strategiyanı virtual hesabda sına.','Follow the live market, read technical analysis and test strategies with paper trading.')],menu()),
-    help:()=>screen(t('📖 Əmrlər','📖 Commands'),Object.entries(pick(language(),commandsText)).map(([key,text])=>tag('/'+key,'code')+' · '+escapeHtml(text))),
+    help:()=>screen(t('📖 Əmrlər','📖 Commands'),Object.entries(pick(language(),commandsText)).filter(([key])=>Object.hasOwn(commands,key)).map(([key,text])=>tag('/'+key,'code')+' · '+escapeHtml(text))),
     status:()=>{
       const s=deps.status();
       const states=pick(language(),{online:['işləyir','online'],waiting:['gözləyir','waiting'],connecting:['qoşulur','connecting'],unavailable:['əlçatan deyil','unavailable'],unconfigured:['qurulmayıb','unconfigured'],degraded:['məhdud','degraded'],paused:['dayanıb','paused'],scanning:['skan edir','scanning'],ok:['sağlam','healthy']});
@@ -167,6 +188,6 @@ export function createTelegramUi(deps) {
     if(Object.hasOwn(commands,key)&&(!arg||['analyze','price'].includes(key)))return commands[key](arg);
     return null;
   };
-  return {commands,callback,commandMenu:Object.entries(pick('az',commandsText)).map(([command,description])=>({command,description})),
+  return {commands,callback,plain:deps.ai?ask:undefined,commandMenu:Object.entries(pick('az',commandsText)).filter(([key])=>Object.hasOwn(commands,key)).map(([command,description])=>({command,description})),
     error:()=>screen(t('Sorğu tamamlanmadı','Request failed'),[t('Cütü və sistem statusunu yoxla.','Check the symbol and system status.')])};
 }
