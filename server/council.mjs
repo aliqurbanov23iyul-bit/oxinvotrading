@@ -139,10 +139,10 @@ export function createCouncil(db,{profile,key,fetcher=fetch,now=Date.now}={}) {
         !item.remote_host&&!item.remote_model&&typeof item.digest==='string'&&item.size>0);
       if(!installed)return '';
       endpoint=localUrl+'/api/chat';
-      payload={model:model.model,messages,stream:false,keep_alive:"2m",options:{num_ctx:4096,num_predict:160,temperature:0.2}};
+      payload={model:model.model,messages,stream:false,keep_alive:"2m",options:{num_ctx:4096,num_predict:120,temperature:0.2}};
     }
     if(!take(model))return '';
-    const result=await request(endpoint,{method:'POST',headers,body:JSON.stringify(payload)},deadline,model.provider==="ollama"?18000:7000);
+    const result=await request(endpoint,{method:'POST',headers,body:JSON.stringify(payload)},deadline,model.provider==="ollama"?37000:7000);
     return asText(model.provider==='openrouter'?result.choices?.[0]?.message?.content:result.message?.content);
   }
   async function run(role,context,peers,deadline,{localOnly=false,messages=[]}={}) {
@@ -202,7 +202,7 @@ export function createCouncil(db,{profile,key,fetcher=fetch,now=Date.now}={}) {
       return db.prepare('SELECT id,document FROM ai_reports ORDER BY id DESC LIMIT 20').all().map(x=>({id:x.id,...JSON.parse(x.document)}));
     },
     async counsel(mode,context) {
-      const deadline=now()+23000;
+      const deadline=now()+44000;
       const notes=mode==='COUNCIL'?await Promise.all(['technical','news','strategy'].map(role=>run(role,context,[],deadline-6000))):[];
       if(mode==='COUNCIL')notes.push(await run('risk',context,notes,deadline-3000));
       const conclusion=await run('director',context,notes,deadline,{localOnly:mode==='FAST'});
@@ -211,7 +211,7 @@ export function createCouncil(db,{profile,key,fetcher=fetch,now=Date.now}={}) {
       return {id:Number(id),...report};
     },
     async chat(context,messages) {
-      return run('chat',context,[],now()+22000,{messages});
+      return run('chat',context,[],now()+42000,{messages});
     }
   };
 }

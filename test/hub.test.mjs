@@ -91,3 +91,20 @@ test('Vercel API reports offline for Cloudflare errors and rejects non-API paths
  const large=result();await handle({url:'/api/ai/chat',method:'POST',headers:{'content-type':'application/json'},body:'a'.repeat(32769)},large);assert.equal(large.code,413);
 });
 
+
+test('Ollama returns a local model explanation and rejects invented numerical levels',async t=>{
+ const db=database(':memory:');t.after(()=>db.close());
+ const installed='qwen2.5-coder:7b';
+ let content='Trend təsdiqlənib, risk nəzarətini saxla.';
+ const c=createCouncil(db,{fetcher:async(url)=>{
+   if(url.endsWith('/api/tags'))return response({models:[{name:installed,digest:'local',size:1024}]});
+   assert.match(url,/^http:\/\/127\.0\.0\.1:11434\/api\/chat$/);
+   return response({message:{content}});
+ }});
+ c.saveModel({provider:'ollama',model:installed,enabled:true,priority:1,limit:2});
+ assert.equal((await c.counsel('SMART',context)).conclusion.model,installed);
+ content='Giriş 999 USDT.';
+ const report=await c.counsel('SMART',context);
+ assert.equal(report.conclusion.source,'local');
+ assert.deepEqual(report.market,context.market);
+});
