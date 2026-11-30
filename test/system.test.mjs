@@ -1,0 +1,149 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
+import { Duplex } from 'node:stream';
+import { randomBytes } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createApp } from '../server/main.mjs';
+import { database, saveBackup } from '../server/db.mjs';
+import { verify, passwordHash } from '../server/auth.mjs';
+import { assess, ema, indicators, rsi } from '../server/analysis.mjs';
+import { exitPrice, paper, profit, simulate, sizing } from '../server/paper.mjs';
+import { telegramAllowed } from '../server/integrations.mjs';
+
+const origin='http://127.0.0.1:3000';
+function request(app,path,{method='GET',body,headers={}}={}) {
+  return new Promise((resolve,reject)=>{
+    const chunks=[];
+    const socket=new Duplex({read(){},write(chunk,_encoding,callback){chunks.push(Buffer.from(chunk));callback();}});
+    const server=createServer(app);
+    socket.setTimeout=()=>socket; Object.defineProperty(socket, 'remoteAddress', {value:'127.0.0.1'});
+    socket.on('error',reject);
+    const timeout=setTimeout(()=>reject(new Error('HTTP request timed out')),4000);
+    socket.on('finish',()=>{
+      clearTimeout(timeout);
+      const raw=Buffer.concat(chunks).toString('utf8');
+      const at=raw.indexOf('\r\n\r\n');
+      const head=raw.slice(0,at),content=raw.slice(at+4);
+      const length=Number(/^content-length: (\d+)/im.exec(head)?.[1]);
+      const text=Number.isFinite(length)?Buffer.from(content).subarray(0,length).toString():content;
+      resolve({status:Number(head.split(' ')[1]),head,text,json:()=>JSON.parse(text),cookie:/^set-cookie: ([^;]+)/im.exec(head)?.[1]});
+    });
+    const input=body===undefined?'':JSON.stringify(body);
+    const entries={host:'127.0.0.1:3000',connection:'close',...(input?{'content-type':'application/json','content-length':Buffer.byteLength(input)}:{}),...headers};
+    server.emit('connection',socket);
+    socket.push(method+' '+path+' HTTP/1.1\r\n'+Object.entries(entries).map(([key,value])=>key+': '+value).join('\r\n')+'\r\n\r\n'+input);
+  });
+}
+const password='test-'+randomBytes(24).toString('hex');
+const hash=passwordHash(password);
+const openApp=()=>createApp({jobs:false,dbPath:':memory:',overrides:{ADMIN_USERNAME:'test-admin',ADMIN_PASSWORD_HASH:hash,APP_ORIGINS:origin}});
+async function login(app,host='127.0.0.1:3000') {
+  return request(app,'/api/auth/login',{method:'POST',body:{username:'test-admin',password},headers:{origin,host}});
+}
+test('Argon2id accepts the right password and rejects altered credentials',()=>{
+  assert.match(hash,/^\$argon2id\$/);assert.equal(verify(password,hash),true);assert.equal(verify(password+'!',hash),false);
+});
+test('HTTP health response, same-origin SPA and private paths',async t=>{
+  const x=openApp();t.after(()=>x.close());
+  const response=await request(x.app,'/api/health');
+  assert.equal(response.status,200);assert.deepEqual(response.json(),{status:'online'});
+  assert.equal((await request(x.app,'/api/auth/status')).json().configured,true);
+  assert.equal((await request(x.app,'/api/system/status')).status,401);
+  assert.equal((await request(x.app,'/.env')).status,404);
+  assert.equal((await request(x.app,'/data/oxinvo.sqlite')).status,404);
+  const home=await request(x.app,'/');
+  assert.equal(home.status,200);assert.match(home.text,/OXINVO/);assert.match(home.head,/content-security-policy:/i);
+});
+test('Authentication, origin and CSRF, session expiration, logout and cookie scopes',async t=>{
+  const x=openApp();t.after(()=>x.close());
+  const attempt={method:'POST',body:{username:'test-admin',password:'wrong'},headers:{origin}};
+  assert.equal((await request(x.app,'/api/auth/login',attempt)).status,401);
+  assert.equal((await request(x.app,'/api/auth/login',{...attempt,headers:{origin:'https://example.org'}})).status,403);
+  const logged=await login(x.app);
+  assert.equal(logged.status,200);assert.match(logged.head,/HttpOnly; SameSite=Strict/);assert.doesNotMatch(logged.head,/; Secure/);
+  const outside=await login(x.app,'oxinvo.com');assert.match(outside.head,/; Secure/);
+  const headers={cookie:logged.cookie,origin,'x-csrf-token':logged.json().csrf};
+  assert.equal((await request(x.app,'/api/paper',{headers})).json().balance,30);
+  assert.equal((await request(x.app,'/api/paper/reset',{method:'POST',headers:{cookie:logged.cookie,origin},body:{confirm:'RESET'}})).status,403);
+  assert.equal((await request(x.app,'/api/paper/reset',{method:'POST',headers,body:{confirm:'RESET'}})).status,200);
+  assert.equal((await request(x.app,'/api/not-a-route',{headers})).status,404);
+  assert.equal((await request(x.app,'/api/auth/logout',{method:'POST',headers})).status,200);
+  assert.equal((await request(x.app,'/api/paper',{headers})).status,401);
+  const second=await login(x.app);
+  x.db.exec('UPDATE sessions SET expires=0');
+  assert.equal((await request(x.app,'/api/paper',{headers:{cookie:second.cookie}})).status,401);
+});
+test('The seventh failed login blocks further attempts',async t=>{
+  const x=openApp();t.after(()=>x.close());
+  const attempt={method:'POST',body:{username:'test-admin',password:'wrong'},headers:{origin}};
+  for(let i=0;i<7;i++) assert.equal((await request(x.app,'/api/auth/login',attempt)).status,401);
+  assert.equal((await login(x.app)).status,429);
+});
+test('SQLite migration, persistence and a consistent backup',async()=>{
+  const dir=mkdtempSync(join(tmpdir(),'oxinvo-test-')), path=join(dir,'store.sqlite');
+  try {
+    const a=database(path);a.exec('UPDATE account SET balance=28 WHERE id=1');a.close();
+    const b=database(path);assert.equal(b.prepare('SELECT balance FROM account').get().balance,28);
+    const backupName=await saveBackup(b,dir);b.close();
+    const c=database(join(dir,backupName));assert.equal(c.prepare('PRAGMA integrity_check').get().integrity_check,'ok');
+    assert.equal(c.prepare('SELECT balance FROM account').get().balance,28);c.close();
+  } finally {rmSync(dir,{recursive:true,force:true});}
+});
+const base=Date.UTC(2025,0,1);
+function bars(count,step=900000,sign=1) {
+  return Array.from({length:count},(_,i)=>{const close=300+sign*(i*.3+Math.sin(i/4)*2);return {time:base+i*step,end:base+(i+1)*step-1,open:close-.15,close,high:close+.5,low:close-.5,volume:100+i%17};});
+}
+test('Technical indicators are deterministic and stale or future candles are ignored',()=>{
+  assert.equal(ema([1,2,3,4],3),3);
+  assert.equal(rsi(Array.from({length:20},(_,i)=>i)).at(-1),100);
+  assert.equal(indicators(bars(199)),null);
+  const rows=bars(230);
+  const values=indicators(rows);
+  assert.equal(values.trend,'up');assert.ok(values.atr>0&&values.adx>=0&&values.adx<=100);
+  const options={now:rows.at(-1).end+1,minimum:40};
+  const result=assess(rows,rows,'15m',options);
+  assert.equal(result.direction,'LONG');assert.ok(result.targets[0]>result.entry&&result.stop<result.entry);
+  assert.equal(assess(rows,rows,'15m',{...options,now:options.now+3600000}).direction,'WAIT');
+  const future={...rows.at(-1),end:options.now+60000,close:999999};
+  assert.deepEqual(assess([...rows,future],rows,'15m',options),result);
+});
+test('Paper trading sizing, fees, short PnL and stop-first execution',()=>{
+  assert.equal(sizing({balance:30,entry:100,stop:95,risk:.01,fee:0,slippage:0}),.06);
+  assert.deepEqual(exitPrice({direction:'LONG',stop:95,target:110},{low:90,high:120,open:92}),[92,'Stop Loss Hit']);
+  assert.deepEqual(profit({direction:'SHORT',entry:100,qty:1,fee:0},95,0,0),{exit:95,pnl:5});
+});
+test('Virtual position lifecycle uses quote input, settles once and preserves margin accounting',async t=>{
+  const db=database(':memory:');t.after(()=>db.close());
+  let mark=100, closedCandles=[];
+  const market={quote:async()=>({price:mark}),candles:async()=>closedCandles};
+  const trading=paper(db,market,()=>({fee:0,slippage:0,risk:.01,dailyLoss:1.5}));
+  const position=await trading.open('BTCUSDT','LONG',95,110);
+  await assert.rejects(trading.open('BTCUSDT','LONG',95,110),/already exists/);
+  assert.equal((await trading.snapshot()).balance,24);
+  mark=112;closedCandles=[{open:105,high:112,low:102,end:Date.now()+60000}];await trading.track();
+  const state=await trading.snapshot(true);
+  assert.equal(state.balance,30.6);assert.equal(state.open.length,0);assert.equal(state.wins,1);
+  await assert.rejects(trading.close(position.id),/not found/);
+  trading.reset();assert.equal((await trading.snapshot()).balance,30);
+});
+test('Historical simulation skips warm-up and is prefix-causal',()=>{
+  const rows=bars(460);
+  rows.forEach((r,i)=>r.volume=i%4===0?180:80);
+  const params={start:rows[250].time,timeframe:'15m',balance:30,fee:.001,slippage:.0005,risk:.01,strategy:'standard'};
+  const result=simulate(rows,rows,params);
+  const tail=simulate(rows.slice(0,400),rows.slice(0,400),params);
+  assert.equal(result.equityCurve.length,210);assert.deepEqual(result.equityCurve.slice(0,149),tail.equityCurve.slice(0,149));
+  assert.ok(result.trades.length>0);
+  assert.ok(result.trades.every(p=>p.opened>=params.start&&p.closed>=p.opened));
+});
+test('Telegram authorization requires private chat and both IDs',()=>{
+  const message={chat:{id:500,type:'private'},from:{id:500}};
+  assert.equal(telegramAllowed(message,['500']),true);
+  assert.equal(telegramAllowed(message,['501']),false);
+  assert.equal(telegramAllowed({...message,chat:{id:501,type:'private'}},['500']),false);
+  assert.equal(telegramAllowed({...message,chat:{id:500,type:'group'}},['500']),false);
+});
