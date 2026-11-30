@@ -55,29 +55,45 @@ export function indicators(candles) {
     volatility:last(trs)/price*100};
 }
 
-export function assess(candles, confirmation, timeframe, {now=Date.now(),minimum=70,sentiment=0}={}) {
+export const higherFrame = timeframe => ({'1m':'5m','5m':'15m','15m':'1h','30m':'1h','1h':'4h','4h':'1d','1d':'1d'})[timeframe];
+
+export function assess(candles, confirmation, timeframe, {now=Date.now(),minimum=70,sentiment=0,newsCount=0}={}) {
   const local=candles.filter(c=>c.end<now), higher=confirmation.filter(c=>c.end<now);
   const values=indicators(local), confirm=indicators(higher);
-  const at=last(local)?.end, fresh=Boolean(at&&now-at<frames[timeframe]*2);
-  if(!values||!confirm||!fresh) return {direction:'WAIT',score:0,timeframe,fresh,at:now,reasons:['Insufficient or stale closed candles'],values};
+  const makeFrame=(name,rows,data)=>{
+    const closedAt=last(rows)?.end??null;
+    return {timeframe:name,trend:data?.trend??null,structure:data?.structure??null,closedAt,ageMs:closedAt===null?null:now-closedAt,
+      fresh:closedAt!==null&&now-closedAt<frames[name]*2&&Boolean(data)};
+  };
+  const trends=[makeFrame(timeframe,local,values),makeFrame(higherFrame(timeframe),higher,confirm)];
+  const fresh=trends.every(row=>row.fresh);
+  const base={timeframe,fresh,at:now,dataAt:trends[0].closedAt,trends,values,news:{score:sentiment,count:newsCount}};
+  if(!fresh) return {...base,direction:'WAIT',score:0,reasons:['Məlumat köhnədir və ya bağlanmış şamlar kifayət etmir.'],evidence:[],invalidation:[]};
   const sign=values.trend==='up'?1:values.trend==='down'?-1:0;
   const trend=sign===1?'up':'down';
   const tests=[
-    [sign!==0,25,'EMA trend'],
-    [sign!==0&&confirm.trend===trend,20,'Higher timeframe confirmation'],
-    [values.adx>=20,10,'ADX trend strength'],
-    [sign*values.momentum>0,10,'MACD momentum'],
-    [sign===1?values.rsi>=50&&values.rsi<=72:values.rsi<=50&&values.rsi>=28,10,'RSI range'],
-    [values.volumeRatio>=1.05,8,'Relative volume'],
-    [values.structure===trend,7,'Market structure'],
-    [values.volatility>0&&values.volatility<6,5,'ATR volatility'],
-    [sign*sentiment>0,5,'Recent news sentiment']
+    ['ema',sign!==0,25,'EMA trend istiqamətini təsdiqləyir.','EMA sıralaması aydın istiqamət göstərmir.'],
+    ['higher',sign!==0&&confirm.trend===trend,20,'Yuxarı interval əsas trendi təsdiqləyir.','Yuxarı interval əsas istiqaməti təsdiqləmir.'],
+    ['adx',values.adx>=20,10,'ADX trend gücünü təsdiqləyir.','ADX üzrə trend zəifdir.'],
+    ['macd',sign*values.momentum>0,10,'MACD momentumu istiqamətlə üst-üstə düşür.','MACD momentumu istiqaməti dəstəkləmir.'],
+    ['rsi',sign===1?values.rsi>=50&&values.rsi<=72:values.rsi<=50&&values.rsi>=28,10,'RSI istiqamətə uyğun diapazondadır.','RSI təsdiqi zəifdir və ya göstərici ifrat zonadadır.'],
+    ['volume',values.volumeRatio>=1.05,8,'Həcm son şamların ortalamasından yüksəkdir.','Həcm hərəkəti təsdiqləmir.'],
+    ['structure',values.structure===trend,7,'Maksimum və minimumlar trend istiqamətində dəyişir.','Bazar strukturu əsas istiqaməti təsdiqləmir.'],
+    ['atr',values.volatility>0&&values.volatility<6,5,'ATR üzrə volatillik bal həddi daxilindədir.','ATR üzrə volatillik bal həddindən kənardadır.'],
+    ['news',sign*sentiment>0,5,'Son xəbərlərin başlıq əhvalı istiqaməti dəstəkləyir.','Son xəbərlərin başlıq əhvalı istiqamətin əleyhinədir.']
   ];
-  const score=tests.reduce((sum,[ok,weight])=>sum+(ok?weight:0),0);
+  const evidence=tests.map(([id,ok,weight,yes,no])=>{
+    const neutral=id==='news'&&!ok&&sign*sentiment===0;
+    return {id,weight,state:ok?'support':neutral?'neutral':'oppose',
+      text:ok?yes:neutral?(newsCount?'Xəbər başlıqlarında aydın istiqamət yoxdur.':'Son 24 saatda uyğun xəbər başlığı tapılmadı.'):no};
+  });
+  const score=evidence.reduce((sum,item)=>sum+(item.state==='support'?item.weight:0),0);
   const entry=values.price, risk=values.atr*1.6;
-  const direction=sign && risk>0 && tests[1][0] && score>=minimum ? sign===1?'LONG':'SHORT':'WAIT';
-  return {direction,score,timeframe,fresh,at:now,expires:now+frames[timeframe]*4,entry,
-    entryZone:[entry-risk*.15,entry+risk*.15],stop:entry-sign*risk,targets:[2,3,4].map(n=>entry+sign*risk*n),rr:2,
-    risk:values.volatility>3?'high':values.volatility>1?'medium':'low',reasons:tests.filter(([ok])=>ok).map(([, ,name])=>name),values};
+  const direction=sign&&risk>0&&tests[1][1]&&score>=minimum?sign===1?'LONG':'SHORT':'WAIT';
+  const stop=entry-sign*risk;
+  return {...base,direction,score,expires:now+frames[timeframe]*4,entry,
+    entryZone:[entry-risk*.15,entry+risk*.15],stop,targets:[2,3,4].map(n=>entry+sign*risk*n),rr:2,
+    risk:values.volatility>3?'high':values.volatility>1?'medium':'low',
+    reasons:evidence.filter(item=>item.state==='support').map(item=>item.text),evidence,
+    invalidation:direction==='WAIT'?[{kind:'confirmation',minimum}]:[{kind:'stop',price:stop},{kind:'expiry'},{kind:'trend'},{kind:'stale'}]};
 }
-export const higherFrame = timeframe => ({'1m':'5m','5m':'15m','15m':'1h','30m':'1h','1h':'4h','4h':'1d','1d':'1d'})[timeframe];

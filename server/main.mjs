@@ -12,6 +12,7 @@ import { createMarket, defaults, validSymbol, frames } from './market.mjs';
 import { paper, runBacktest } from './paper.mjs';
 import { telegram, refreshNews, newsSources } from './integrations.mjs';
 import { explain } from './providers.mjs';
+import { createTelegramUi, signalCard } from './telegram-ui.mjs';
 
 const root=dirname(dirname(fileURLToPath(import.meta.url)));
 const fromFile=path=>existsSync(path)?parseEnv(readFileSync(path,'utf8')):{};
@@ -19,8 +20,8 @@ const old=fromFile(resolve(root,'../current-signal-bot/.env'));
 const localTelegram=process.env.LOCALAPPDATA?fromFile(resolve(process.env.LOCALAPPDATA,'OXINVO','telegram.env')):{};
 const config={ADMIN_USERNAME:old.ADMIN_USERNAME,ADMIN_PASSWORD_HASH:old.ADMIN_PASSWORD_HASH,TELEGRAM_BOT_TOKEN:old.TELEGRAM_BOT_TOKEN,...fromFile(resolve(root,'.env')),...localTelegram,...process.env};
 const baseSettings={theme:'dark',language:'az',enabled:true,interval:300,symbols:defaults,timeframes:['15m','1h'],minimum:70,
-  risk:.01,dailyLoss:1.5,fee:.001,slippage:.0005,telegramIds:[],newsSources,
-  notifications:{signals:true,system:true,reports:true,market:true},provider:'local'};
+  risk:.01,dailyLoss:1.5,fee:.001,slippage:.0005,telegramIds:[],telegramLanguage:'az',newsSources,
+  notifications:{signals:true,system:true,reports:false,market:false},provider:'local'};
 const getNumber=(value,min,max)=>typeof value==='number'&&Number.isFinite(value)&&value>=min&&value<=max;
 const unique = values => [...new Set(values)];
 function configuredTelegramIds(value) {
@@ -32,7 +33,6 @@ function configuredTelegramIds(value) {
 const json=rows=>rows.map(({data,...row})=>({...JSON.parse(data),...row}));
 const serviceError=error=>/Binance (unavailable|rate limit)/.test(error.message)?503:400;
 const fmt=n=>n===null||n===undefined?'—':Number(n).toLocaleString('en-US',{maximumFractionDigits:8});
-const formatSignal=s=>['OXINVO • '+s.symbol+' '+s.direction,'Entry '+fmt(s.entry),'SL '+fmt(s.stop),'TP '+s.targets?.map(fmt).join(' / '),'Analysis score '+s.score+' · '+s.timeframe+' · '+s.risk].join('\n');
 
 export function createApp({dbPath=resolve(root,'data/oxinvo.sqlite'),overrides={},jobs=true}={}) {
   const cfg={...config,...overrides};
@@ -51,20 +51,23 @@ export function createApp({dbPath=resolve(root,'data/oxinvo.sqlite'),overrides={
   const log=(level,message)=>db.prepare('INSERT INTO logs(level,message,at) VALUES(?,?,?)').run(level,message,Date.now());
   const market=createMarket(), trading=paper(db,market,settings);
   const scanner={status:'waiting',last:null,error:null,next:null,progress:0,total:0};
-  let news={}, fear=null, scanning=false, tracking=false, nextScan=0, closed=false;
+  let news={}, fear=null, scanning=false, tracking=false, nextScan=0, closed=false, scannerFailures=0;
   const reads=()=>json(db.prepare('SELECT * FROM signals ORDER BY at DESC LIMIT 5000').all());
   const queryNews=()=>json(db.prepare('SELECT * FROM news ORDER BY at DESC LIMIT 100').all());
   const alerts=()=>db.prepare('SELECT event,at,status FROM notifications ORDER BY at DESC LIMIT 60').all();
   const snapshots=()=>json(db.prepare('SELECT * FROM snapshots ORDER BY symbol').all());
   const status=()=>({database:db.prepare('PRAGMA quick_check(1)').get().quick_check,market:market.state,telegram:bot.state,scanner,
     analysis:'local rules',news,fear,now:Date.now(),pid:process.pid});
-  async function analyze(symbol,timeframe,withExplanation=false) {
-    const [bars,confirm]=await Promise.all([market.candles(symbol,timeframe),market.candles(symbol,higherFrame(timeframe))]);
-    const topic={BTCUSDT:'Bitcoin',ETHUSDT:'Ethereum'}[symbol]||'Altcoins';
-    const related=queryNews().filter(row=>row.category===topic&&Date.now()-row.at<86400000);
+  async function analyze(symbol,timeframe,withExplanation=false,knownQuote=null) {
+    const [bars,confirm,quote]=await Promise.all([market.candles(symbol,timeframe),market.candles(symbol,higherFrame(timeframe)),knownQuote??(withExplanation?market.quote(symbol).catch(()=>null):null)]);
+    const topic={BTCUSDT:'Bitcoin',ETHUSDT:'Ethereum'}[symbol];
+    const base=symbol.slice(0,-4);
+    const newsAt=Date.now();
+    const related=queryNews().filter(row=>row.at<=newsAt&&newsAt-row.at<86400000&&
+      (row.category===topic||row.title.toUpperCase().split(/[^A-Z0-9]+/).includes(base)));
     const sentiment=related.length?related.reduce((n,x)=>n+x.sentiment,0)/related.length:0;
-    const result={...assess(bars,confirm,timeframe,{minimum:settings().minimum,sentiment}),symbol};
-    if(withExplanation) Object.assign(result,await explain(settings().provider,result,cfg));
+    const result={...assess(bars,confirm,timeframe,{minimum:settings().minimum,sentiment,newsCount:related.length}),symbol,quoteAt:quote?.time??null,quotePrice:quote?.price??null};
+    Object.assign(result,await explain(withExplanation?settings().provider:'local',result,cfg));
     db.prepare('INSERT INTO analyses(symbol,at,data) VALUES(?,?,?)').run(symbol,result.at,JSON.stringify(result));
     return result;
   }
@@ -81,25 +84,26 @@ export function createApp({dbPath=resolve(root,'data/oxinvo.sqlite'),overrides={
         try {
           const quote=await market.quote(symbol);
           db.prepare('INSERT INTO snapshots VALUES(?,?,?) ON CONFLICT(symbol) DO UPDATE SET at=excluded.at,data=excluded.data').run(symbol,quote.time,JSON.stringify(quote));
-          if(s.notifications.market&&Math.abs(quote.change)>=10) void bot.notify('volatility:'+symbol+':'+Math.floor(now/86400000),symbol+' 24h move '+fmt(quote.change)+'%');
+          if(s.notifications.market&&Math.abs(quote.change)>=10) void bot.notify('volatility:'+symbol+':'+Math.floor(now/86400000),lang=>symbol+(lang==='en'?' 24h move ':' · 24 saatlıq dəyişmə ')+fmt(quote.change)+'%');
           for(const timeframe of s.timeframes) {
-            const result=await analyze(symbol,timeframe);
+            const result=await analyze(symbol,timeframe,false,quote);
             scanner.progress++;
             if(result.direction==='WAIT'||result.stop<=0||result.targets.some(x=>x<=0)) continue;
             const previous=db.prepare("SELECT 1 FROM signals WHERE symbol=? AND direction=? AND json_extract(data,'$.timeframe')=? AND (at>? OR (status IN ('Pending','Active','TP1 Hit','TP2 Hit') AND expires>?))").get(symbol,result.direction,timeframe,now-Math.max(s.interval*1000,frames[timeframe]),now);
             if(previous) continue;
             const id=db.prepare("INSERT INTO signals(symbol,direction,status,at,expires,data) VALUES(?,?,'Pending',?,?,?)").run(symbol,result.direction,result.at,result.expires,JSON.stringify(result)).lastInsertRowid;
-            if(s.notifications.signals) void bot.notify('signal:'+id,formatSignal(result));
+            if(s.notifications.signals&&result.score>=Math.max(80,s.minimum)) void bot.notify('signal:'+id,lang=>signalCard(result,lang));
           }
           await new Promise(r=>setTimeout(r,125));
         } catch(error) {scanner.error=error.message;if(error.message.includes('rate limit')) break;}
       }
+      scannerFailures=0;
       scanner.status=scanner.error?'degraded':'online';
       scanner.last=Date.now();
     } catch(error) {
       Object.assign(scanner,{status:'unavailable',error:error.message,last:Date.now()});
       log('warn',error.message);
-      if(s.notifications.system) void bot.notify('scanner:'+Math.floor(now/3600000),'OXINVO: '+error.message);
+      if(++scannerFailures===3&&s.notifications.system) void bot.notify('scanner:'+Math.floor(now/3600000),lang=>lang==='en'?'OXINVO · Scanner failed three consecutive market checks.':'OXINVO · Skaner ardıcıl üç bazar yoxlamasından keçmədi.');
     } finally {
       scanning=false;
       nextScan=Date.now()+s.interval*1000;
@@ -133,29 +137,24 @@ export function createApp({dbPath=resolve(root,'data/oxinvo.sqlite'),overrides={
           const prior=Number(row.status[2])||0;
           if(hit>prior) next='TP'+hit+' Hit';
         }
-        if(next!==row.status&&update.run(next,row.id,row.status).changes&&settings().notifications.signals) void bot.notify('signal:'+row.id+':'+next,row.symbol+' '+row.direction+' · '+next+' · '+fmt(price));
+        if(next!==row.status&&update.run(next,row.id,row.status).changes&&['TP3 Hit','Stop Loss Hit'].includes(next)&&
+          row.score>=Math.max(80,settings().minimum)&&settings().notifications.signals) {
+          void bot.notify('signal:'+row.id+':'+next,lang=>row.symbol+' '+row.direction+' · '+
+            (lang==='en'?next:next==='TP3 Hit'?'Üçüncü hədəfə çatdı':'Stop səviyyəsinə çatdı')+' · '+fmt(price));
+        }
       }
       await trading.snapshot(true);
     } finally {tracking=false;}
   }
   const setEnabled=enabled=>{saveSettings({...settings(),enabled}); if(enabled) nextScan=0; else if(!scanning) scanner.status='paused';};
   const resolveSymbol=s=>{const symbol=(s||'BTCUSDT').toUpperCase().replace('/','');if(!validSymbol(symbol)) throw new Error('Invalid USDT pair');return symbol;};
-  const commands={
-    start:()=> 'OXINVO • Private market terminal\n'+Object.keys(commands).map(k=>'/'+k).join(' '),
-    help:()=>commands.start(),
-    status:()=>JSON.stringify(status(),null,2),
-    price:async arg=>{const q=await market.quote(resolveSymbol(arg));return q.symbol+' '+fmt(q.price)+' USDT';},
-    analyze:async arg=>formatSignal(await analyze(resolveSymbol(arg),'15m')),
-    signals:()=>reads().slice(0,5).map(formatSignal).join('\n\n')||'No signals',
-    market:()=>snapshots().slice(0,12).map(q=>q.symbol+' '+fmt(q.price)+' ('+fmt(q.change)+'%)').join('\n')||'No market snapshots',
-    balance:async()=>fmt((await trading.snapshot()).balance)+' virtual USDT',
-    positions:async()=> (await trading.snapshot()).open.map(x=>x.symbol+' '+x.direction+' @ '+fmt(x.entry)).join('\n')||'No open positions',
-    history:async()=> (await trading.snapshot()).trades.slice(0,10).map(x=>x.symbol+' '+fmt(x.pnl)+' USDT').join('\n')||'No closed positions',
-    pnl:async()=>{const p=await trading.snapshot();return 'Daily '+fmt(p.dailyPnl)+' · Total '+fmt(p.net)+' virtual USDT';},
-    settings:()=>settings().symbols.join(', ')+' · Every '+settings().interval+'s',
-    pause:()=>{setEnabled(false);return 'Scanner paused';},resume:()=>{setEnabled(true);return 'Scanner resumed';}
-  };
-  const bot=telegram(db,cfg,settings,commands);
+  const telegramUi=createTelegramUi({
+    settings,status,snapshots,signals:reads,news:queryNews,quote:market.quote,
+    analyze:symbol=>analyze(symbol,'15m',true),paper:()=>trading.snapshot(),symbol:resolveSymbol,setEnabled,
+    update:changes=>saveSettings({...settings(),...changes})
+  });
+  const {commands}=telegramUi;
+  const bot=telegram(db,cfg,settings,commands,telegramUi);
   const app=express();
   app.disable('x-powered-by');
   app.use(secureHeaders);
@@ -207,7 +206,7 @@ export function createApp({dbPath=resolve(root,'data/oxinvo.sqlite'),overrides={
   route('put','/settings',req=>{
     const body=validated(settingsBody,req.body,'Invalid settings');
     const next=Object.fromEntries(Object.entries(body).map(([key,value])=>[key,Array.isArray(value)?unique(value):value]));
-    saveSettings(next);nextScan=0;return settingsView();
+    saveSettings({...next,telegramLanguage:settings().telegramLanguage});nextScan=0;return settingsView();
   });
   route('post','/system/backup',async()=>({name:await saveBackup(db,resolve(root,'backups'))}));
   route('get','/backtests',()=>json(db.prepare("SELECT id,at,json_remove(data,'$.trades','$.equityCurve') data FROM backtests ORDER BY id DESC LIMIT 30").all()));
@@ -245,15 +244,15 @@ export function createApp({dbPath=resolve(root,'data/oxinvo.sqlite'),overrides={
     periodic(async()=>{
       const now=new Date(), date=now.toISOString().slice(0,10);
       if(!settings().notifications.reports||now.getUTCHours()!==0) return;
-      const report=await commands.pnl();
-      await bot.notify('daily:'+date,'OXINVO daily · '+report);
+      const report=await trading.snapshot();
+      await bot.notify('daily:'+date,lang=>(lang==='en'?'OXINVO · Daily PnL ':'OXINVO · Günlük PnL ')+fmt(report.dailyPnl)+' USDT');
       if(now.getUTCDay()===1) {
         const total=db.prepare('SELECT coalesce(sum(pnl),0) AS pnl FROM positions WHERE closed>=?').get(Date.now()-7*86400000).pnl;
-        await bot.notify('weekly:'+date,'OXINVO weekly · '+fmt(total)+' virtual USDT');
+        await bot.notify('weekly:'+date,lang=>(lang==='en'?'OXINVO · Weekly PnL ':'OXINVO · Həftəlik PnL ')+fmt(total)+' USDT');
       }
     },60000);
     log('info','OXINVO started');
-    if(settings().notifications.system) void bot.notify('startup:'+Date.now(),'OXINVO backend started.');
+
   }
   return {app,db,close(){closed=true;for(const timer of timers) clearInterval(timer);bot.stop();market.stop();db.close();}};
 }
@@ -270,3 +269,4 @@ if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)) {
     process.on('SIGINT',stop);process.on('SIGTERM',stop);process.on('message',message=>{if(message==='shutdown') stop();});
   }
 }
+

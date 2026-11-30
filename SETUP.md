@@ -8,3 +8,12 @@
 6. Cloudflare üçün ilkin qəbul meyarı `http://127.0.0.1:3000/api/health` ünvanından HTTP 200 və real administrator girişidir. Sonra mövcud tuneldə `oxinvo.com` üçün HTTP origin kimi `127.0.0.1:3000` seçilir. MX və TXT qeydləri olduğu kimi saxlanılır. Dəyişiklikdən sonra HTTPS və administrator sessiyası ayrıca yoxlanılır.
 
 `verify-windows.bat` setup, build, TypeScript, ESLint və testləri icra edir. Bu yoxlamalar keçdikdən sonra idarə olunan restart aparır, istifadəçi girişində başladılmanı qeydiyyatdan keçirir və canlı Binance ilə izolə edilmiş 30 USDT hesabında ticarət yoxlamasını icra edir. Brauzerdə administrator girişi, Telegram əmri və mesajın qəbulu ayrıca yoxlanılır. `node scripts/live.mjs` Binance REST, WebSocket və Telegram şəbəkə çıxışını yoxlayır. Canlı bot əmrləri və mesaj çatdırılması ayrıca etibarlı token və icazəli hesabla yoxlanılır.
+
+
+### Telegram analizi və Ollama
+
+Telegram-da `/start` menyunu açır. Ayarlarda dil, skaner, analiz izahı və dörd bildiriş kateqoriyası idarə olunur. Yeni siqnal bildirişində minimum 80 analiz balı tələb olunur. Skaner xəbərdarlığı üç ardıcıl uğursuz bazar yoxlamasından sonra göndərilir.
+
+Ollama seçildikdə OXINVO lokal quraşdırılmış modeli axtarır. `OXINVO_OLLAMA_MODEL` könüllü olaraq mövcud modelin adını təyin edir. Model yalnız hesablanmış sübutların identifikatorlarını seçir. Azərbaycan dilində mətn və bütün qiymət səviyyələri OXINVO-da hazırlanır. Ollama əlçatan olmadıqda qayda əsaslı izah işləyir.
+
+`node scripts/verify-telegram.mjs` aktiv botun identifikasiyasını və əmr menyusunu yoxlayır, sonra allowlist-də ilk şəxsi hesaba bir sınaq bildirişi göndərir.
