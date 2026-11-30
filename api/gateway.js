@@ -11,9 +11,21 @@ export function gateway(fetcher=fetch) {
   return async function handle(req,res) {
     res.setHeader('Cache-Control','no-store, private');
     const url=new URL(req.url,'https://oxinvo.com');
-    const captured=url.searchParams.getAll('__oxinvo_route').at(-1);
+    const rawRoute=req.query?.__oxinvo_route;
+    const captured=url.searchParams.getAll('__oxinvo_route').at(-1)??(Array.isArray(rawRoute)?rawRoute.at(-1):rawRoute);
     const path=url.pathname==='/api/gateway'&&captured?'/api/'+captured:url.pathname;
-    if(captured)url.searchParams.delete('__oxinvo_route');
+    url.searchParams.delete('__oxinvo_route');
+    const params=path==='/api/market/chart'?['symbol','timeframe']:path==='/api/market/spark'?['symbol']:null;
+    if(params){
+      const clean=new URLSearchParams();
+      for(const key of params){
+        const fromUrl=url.searchParams.getAll(key);
+        const fallback=req.query?.[key];
+        const values=fromUrl.length?fromUrl:Array.isArray(fallback)?fallback:[fallback];
+        for(const value of values)if(typeof value==='string')clean.append(key,value);
+      }
+      url.search=clean.toString();
+    }
     if(!/^\/api(?:\/[a-z0-9_-]+)+\/?$/i.test(path))return res.status(404).json({error:'API route not found'});
     if(!methods.has(req.method))return res.status(405).json({error:'Method not allowed'});
     const headers={accept:'application/json'};

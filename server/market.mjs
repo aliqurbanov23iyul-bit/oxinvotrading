@@ -1,3 +1,4 @@
+import {featuredPairs} from './universe.mjs';
 const rest = ['https://data-api.binance.vision','https://api.binance.com'];
 const frames = {'1m':60000,'5m':300000,'15m':900000,'30m':1800000,'1h':3600000,'4h':14400000,'1d':86400000};
 export { frames };
@@ -5,7 +6,7 @@ export const validSymbol = symbol => typeof symbol === 'string' && /^[A-Z0-9]{2,
 export const defaults = ['BTCUSDT','ETHUSDT','SOLUSDT','BNBUSDT','XRPUSDT'];
 const positive = n => Number.isFinite(n) && n > 0;
 
-export function createMarket() {
+export function createMarket(fetcher=fetch) {
   const state = { rest:'waiting', socket:'waiting', last:null, error:null };
   const cache = new Map(), quotes = new Map(), active = new Map();
   let blocked = 0, socket, retry, heartbeat, failures = 0, stopped = false, preferred = 0;
@@ -17,7 +18,7 @@ export function createMarket() {
     const request = (async () => {
       for (const index of [preferred,1-preferred]) {
         try {
-          const response = await fetch(rest[index] + '/api/v3/' + path,{signal:AbortSignal.timeout(7500)});
+          const response = await fetcher(rest[index] + '/api/v3/' + path,{signal:AbortSignal.timeout(7500)});
           if ([418,429].includes(response.status)) {
             blocked = Date.now() + Math.max(60, Number(response.headers.get('retry-after')) || 0)*1000;
             throw new Error('Binance HTTP ' + response.status);
@@ -59,6 +60,26 @@ export function createMarket() {
       return {time,open,high,low,close,volume,end};
     }).filter(row=>row.end<Date.now()).sort((a,b)=>a.time-b.time);
   }
+  async function overview(watched=null) {
+    const active=await pairs();
+    const symbols=watched?active.filter(symbol=>watched.includes(symbol)):featuredPairs(active);
+    if(!symbols.length)return {active,rows:[]};
+    const params=new URLSearchParams({symbols:JSON.stringify(symbols)});
+    const data=await get('ticker/24hr?'+params,12);
+    if(!Array.isArray(data))throw Error('Invalid Binance ticker array');
+    const seen=new Map(data.map(row=>[row.symbol,row]));
+    return {active,rows:symbols.map(symbol=>{
+      const row=seen.get(symbol), live=quotes.get(symbol);
+      if(live&&Date.now()-live.time<15000)return live;
+      if(!row||!positive(+row.lastPrice)||!Number.isFinite(+row.priceChangePercent)||!Number.isFinite(+row.quoteVolume))return {symbol};
+      return {symbol,price:+row.lastPrice,change:+row.priceChangePercent,volume:+row.quoteVolume,time:Number.isFinite(row.closeTime)?row.closeTime:null};
+    })};
+  }
+  async function pairs() {
+    const data=await get('exchangeInfo?permissions=SPOT',900);
+    if(!Array.isArray(data.symbols))throw Error('Invalid Binance exchangeInfo');
+    return data.symbols.filter(x=>x.quoteAsset==='USDT'&&validSymbol(x.symbol)&&x.status==='TRADING'&&x.isSpotTradingAllowed).map(x=>x.symbol);
+  }
   function connect() {
     if(stopped) return;
     state.socket='connecting';
@@ -87,17 +108,14 @@ export function createMarket() {
     heartbeat=setInterval(()=>{if(Date.now()-Math.max(started,state.socketLast||0)>60000) socket.close();},10000);
   }
   return {
-    state, get, quote, candles, connect,
+    state, get, quote, candles, connect, overview,
     stop(){stopped=true; clearTimeout(retry); clearInterval(heartbeat); socket?.close();},
-    async pairs() {
-      const data=await get('exchangeInfo?permissions=SPOT',3600);
-      return data.symbols.filter(x=>validSymbol(x.symbol)&&x.status==='TRADING'&&x.isSpotTradingAllowed).map(x=>x.symbol);
-    },
+    pairs,
     depth:symbol=>get('depth?symbol='+symbol+'&limit=10',5),
     async derivatives(symbol) {
       const ask=async(path,key)=>{
         try {
-          const reply=await fetch('https://fapi.binance.com/fapi/v1/'+path+'?symbol='+symbol,{signal:AbortSignal.timeout(4000)});
+          const reply=await fetcher('https://fapi.binance.com/fapi/v1/'+path+'?symbol='+symbol,{signal:AbortSignal.timeout(4000)});
           if(!reply.ok) return null;
           const data=await reply.json(), value=Number(data[key]);
           return data.symbol===symbol&&data[key]!==null&&Number.isFinite(value)?value:null;

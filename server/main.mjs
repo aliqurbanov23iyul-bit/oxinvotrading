@@ -1,4 +1,5 @@
 import express from 'express';
+import {marketQuery} from './universe.mjs';
 import {aiRoutes} from './ai-routes.mjs';
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
@@ -185,10 +186,22 @@ export function createApp({dbPath=resolve(root,'data/oxinvo.sqlite'),overrides={
   route('get','/system/logs',()=>db.prepare('SELECT level,message,at FROM logs ORDER BY id DESC LIMIT 100').all());
   route('get','/dashboard',async()=>({system:status(),paper:await trading.snapshot(),signals:reads().slice(0,60),analyses:analyses().slice(0,6),notifications:alerts().slice(0,6),logs:db.prepare('SELECT level,message,at FROM logs ORDER BY id DESC LIMIT 6').all(),quotes:await Promise.allSettled(defaults.slice(0,2).map(market.quote))}));
   route('get','/market/pairs',market.pairs);
+  route('get','/market/overview',req=>{
+    if(req.query.watch===undefined)return market.overview();
+    if(typeof req.query.watch!=='string'||req.query.watch.length>980)throw Error('Invalid watchlist');
+    const watched=req.query.watch.split(',').filter(Boolean);
+    if(watched.length>60||!watched.every(validSymbol))throw Error('Invalid watchlist');
+    return market.overview(watched);
+  });
+  route('get','/market/spark',async req=>{
+    const {symbol}=validated(marketSelection,{symbol:req.query.symbol,timeframe:'1h'},'Invalid market selection');
+    const candles=await market.candles(symbol,'1h',{limit:25});
+    return candles.slice(-24).map(row=>row.close);
+  });
   route('get','/market/scanner',()=>({scanner,snapshots:snapshots()}));
   route('post','/market/scan',()=>{if(!scanning) void scan();return scanner;});
   route('get','/market/chart',async req=>{
-    const {symbol,timeframe}=validated(marketSelection,req.query,'Invalid market selection');
+    const {symbol,timeframe}=validated(marketSelection,marketQuery(req.query),'Invalid market selection');
     const [candles,quote,depth,derivatives]=await Promise.all([market.candles(symbol,timeframe),market.quote(symbol).catch(()=>null),market.depth(symbol).catch(()=>null),market.derivatives(symbol)]);
     return {candles,quote,depth,derivatives,signals:reads().filter(row=>row.symbol===symbol&&row.timeframe===timeframe)};
   });
