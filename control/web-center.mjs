@@ -220,9 +220,16 @@ async function run() {
   }
   if(!await checkCenter())throw new Error('Lokal Control Center 3001 portunda açılmadı.');
   try{installDesktop();}catch{ /* The panel works from either shortcut location. */ }
-  const opener=spawn(join(process.env.WINDIR||'C:/Windows','explorer.exe'),[origin+ '/#'+session],{windowsHide:true,stdio:'ignore'});
-  opener.once('error',()=>{});
-  opener.unref();
+  const system=join(process.env.WINDIR||'C:/Windows','System32');
+  const url=origin+'/#'+session;
+  // START uses the user's default browser association. The URL is composed only of fixed text and a validated base64url key.
+  const opener=spawn(join(system,'cmd.exe'),['/d','/c','start','""','"'+url+'"'],{
+    windowsHide:true,windowsVerbatimArguments:true,stdio:'ignore'
+  });
+  await new Promise((accept,reject)=>{
+    opener.once('error',reject);
+    opener.once('exit',code=>code===0?accept():reject(new Error('Windows standart brauzeri aça bilmədi.')));
+  });
 }
 
 if(process.argv[1]&&resolve(process.argv[1])===source)void run().catch(error=>{
