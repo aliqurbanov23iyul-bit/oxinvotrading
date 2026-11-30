@@ -96,6 +96,7 @@ export function createCouncil(db,{profile,key,fetcher=fetch,now=Date.now}={}) {
   const increment=db.prepare('INSERT INTO ai_usage(model_id,day,count) VALUES(?,?,1) ON CONFLICT(model_id,day) DO UPDATE SET count=count+1');
   const cool=db.prepare('UPDATE ai_models SET cooldown=? WHERE id=?');
   let tags=null;
+  const warming=new Map();
 
   function take(model) {
     return transaction(db,()=>{
@@ -119,6 +120,14 @@ export function createCouncil(db,{profile,key,fetcher=fetch,now=Date.now}={}) {
     }
     return response.json();
   }
+  async function installed(model,deadline) {
+    if(!tags||tags.until<=now()) {
+      const result=await request(localUrl+'/api/tags',{},deadline);
+      tags={until:now()+10000,items:Array.isArray(result.models)?result.models:[]};
+    }
+    return tags.items.some(item=>(item.name===model.model||item.model===model.model)&&
+      !item.remote_host&&!item.remote_model&&typeof item.digest==='string'&&item.size>0);
+  }
   async function invoke(model,messages,deadline) {
     const headers={'Content-Type':'application/json'};
     let endpoint,payload;
@@ -131,13 +140,7 @@ export function createCouncil(db,{profile,key,fetcher=fetch,now=Date.now}={}) {
       payload={model:model.model,messages,max_tokens:360,temperature:0.2,
         provider:{max_price:{prompt:0,completion:0,request:0},data_collection:'deny'}};
     } else {
-      if(!tags||tags.until<=now()) {
-        const result=await request(localUrl+'/api/tags',{},deadline);
-        tags={until:now()+10000,items:result.models??[]};
-      }
-      const installed=tags.items.find(item=>(item.name===model.model||item.model===model.model)&&
-        !item.remote_host&&!item.remote_model&&typeof item.digest==='string'&&item.size>0);
-      if(!installed)return '';
+      if(!await installed(model,deadline))return '';
       endpoint=localUrl+'/api/chat';
       payload={model:model.model,messages,stream:false,keep_alive:"2m",options:{num_ctx:4096,num_predict:120,temperature:0.2}};
     }
@@ -167,7 +170,7 @@ export function createCouncil(db,{profile,key,fetcher=fetch,now=Date.now}={}) {
   }
   return {
     config() {
-      return {models:models(),roles,assignments:Object.fromEntries(db.prepare('SELECT role,model_id FROM ai_assignments').all().map(x=>[x.role,x.model_id])),
+      return {models:models().map(model=>({...model,warm:warming.get(model.id)?.expires>now()?warming.get(model.id).status:null})),roles,assignments:Object.fromEntries(db.prepare('SELECT role,model_id FROM ai_assignments').all().map(x=>[x.role,x.model_id])),
         keys:{openrouter:Boolean(getKey.get('openrouter'))},reset:'00:00 UTC'};
     },
     saveModel(data) {
@@ -181,6 +184,21 @@ export function createCouncil(db,{profile,key,fetcher=fetch,now=Date.now}={}) {
       } else {
         db.prepare('INSERT INTO ai_models(provider,model,enabled,priority,daily_limit) VALUES(?,?,?,?,?)').run(v.provider,v.model,Number(v.enabled),v.priority,v.limit);
       }
+      return this.config();
+    },
+    async warm(data) {
+      const {id}=z.strictObject({id:z.int().positive()}).parse(data);
+      const model=models().find(item=>item.id===id&&item.enabled&&item.provider==='ollama');
+      if(!model||!await installed(model,now()+7000))throw Error('Aktiv lokal Ollama modeli tapılmadı.');
+      if([...warming.values()].some(item=>item.status==='warming'))return this.config();
+      for(const [key,item] of warming)if(item.name===model.model)warming.delete(key);
+      const state={name:model.model,status:'warming',expires:now()+150000};
+      warming.set(id,state);
+      void request(localUrl+'/api/generate',{
+        method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({model:model.model,stream:false,keep_alive:'5m',options:{num_ctx:4096}})
+      },now()+150000,150000).then(result=>{state.status=result.done===true?'ready':'failed';state.expires=now()+300000;})
+        .catch(()=>{state.status='failed';state.expires=now()+300000;});
       return this.config();
     },
     setKey(data) {

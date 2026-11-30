@@ -5,7 +5,7 @@ import './hub.css';
 
 type Note={role:string;label:string;source:string;model:string|null;text:string};
 type Report={id:number;symbol:string;timeframe:string;mode:string;created:number;market:any;conclusion:Note;notes:Note[];news:{title:string;source:string;at:number}[]};
-type Model={id:number;provider:string;model:string;enabled:number;priority:number;daily_limit:number;used:number};
+type Model={id:number;provider:string;model:string;enabled:number;priority:number;daily_limit:number;used:number;warm:string|null};
 type Config={models:Model[];roles:Record<string,string>;assignments:Record<string,number>;keys:{openrouter:boolean}};
 type Message={role:'user'|'assistant';content:string};
 type Props={page:string;expire:()=>void};
@@ -52,6 +52,11 @@ export function AIHub({page,expire}:Props){
   if(page==='council')void api('/ai/reports').then(setHistory).catch(fail);
   if(page==='system')void refreshSystem().catch(fail);
  },[page]);
+ useEffect(()=>{
+  if(page!=='ai-management'||!config?.models.some(model=>model.warm==='warming'))return;
+  const timer=setInterval(()=>void api('/ai/config').then(setConfig).catch(fail),3000);
+  return ()=>clearInterval(timer);
+ },[page,config]);
  const selection=<div className="hub-fields">
   <Field label="Binance cütü"><input value={symbol} onChange={e=>setSymbol(e.target.value.toUpperCase())} pattern="[A-Z0-9]+USDT" required aria-label="Binance cütü"/></Field>
   <Field label="Zaman intervalı"><select value={timeframe} onChange={e=>setTimeframe(e.target.value)}>{frames.map(frame=><option key={frame}>{frame}</option>)}</select></Field>
@@ -62,7 +67,9 @@ export function AIHub({page,expire}:Props){
   return <div className="hub-stack">{errorMessage}{!config&&<p role="status">Model parametrləri yüklənir…</p>}{config&&<>
    <Card title="Model və istifadə limitləri">
     <p>Model seçimi prioritet sırasına görə aparılır. Gündəlik limitlər UTC gecə yarısı yenilənir.</p>
-    {config.models.map(model=><ModelForm key={model.id} model={model} submit={data=>save('model',data)} busy={busy}/>)}
+    {config.models.map(model=><div key={model.id}><ModelForm model={model} submit={data=>save('model',data)} busy={busy}/>
+      {model.provider==='ollama'&&Boolean(model.enabled)&&<div className="hub-fields"><button type="button" disabled={busy||config.models.some(item=>item.warm==='warming')} onClick={()=>void run(async()=>setConfig(await api('/ai/warm','POST',{id:model.id})))}>Lokal modeli hazırla</button>{model.warm&&<Badge value={model.warm==='warming'?'Yüklənir':model.warm==='ready'?'Model yükləndi':'Yükləmə alınmadı'}/>}</div>}
+    </div>)}
     <ModelForm submit={data=>save('model',data)} busy={busy}/>
    </Card>
    <Card title="OpenRouter açarı" action={<Badge value={config.keys.openrouter?'Konfiqurasiya edilib':'Açar yoxdur'}/>}>
@@ -79,7 +86,7 @@ export function AIHub({page,expire}:Props){
  if(page==='system')return <div className="hub-stack">{errorMessage}<Card title="Skaner idarəetməsi" action={<button type="button" disabled={busy} onClick={()=>void run(refreshSystem)}><RefreshCw size={16}/> Yenilə</button>}>
   <div className="hub-fields"><Badge value={scanning===null?'Yoxlanır':scanning?'Aktiv':'Pauzada'}/><button className="primary" disabled={busy||scanning===null} onClick={()=>void run(async()=>{const result=await api('/system/scanner','PUT',{enabled:!scanning});setScanning(result.enabled);await refreshSystem();})}>{scanning?'PAUSE':'RESUME'}</button></div>
   <p>Windows Control Center qısayolundan lokal START, STOP və RESTART əməliyyatlarını idarə et.</p>
- </Card>{status&&<Card title="Sistem vəziyyəti"><div className="hub-fields"><Badge value={"SQLite · "+status.database}/><Badge value={"Binance · "+(status.market?.status??status.market?.rest??"—")}/><Badge value={"Telegram · "+(status.telegram?.status??"—")}/><Badge value={"Xəbər mənbələri · "+(Array.isArray(status.news)?status.news.length:"—")}/></div><div className="hub-links">{[['dashboard','Dashboard'],['logs','Sistem jurnalı'],['settings','Ayarlar'],['telegram','Telegram'],['news','Xəbər axını']].map(([id,label])=><a key={id} href={'#'+id}>{label}<ArrowUpRight size={16}/></a>)}</div></Card>}</div>;
+ </Card>{status&&<Card title="Sistem vəziyyəti"><div className="hub-fields"><Badge value={"SQLite · "+status.database}/><Badge value={"Binance · "+(status.market?.status??status.market?.rest??"—")}/><Badge value={"Telegram · "+(status.telegram?.status??"—")}/><Badge value={"Xəbər mənbələri · "+(status.news?Object.values(status.news).filter(value=>value==="online").length+"/"+Object.keys(status.news).length:"—")}/></div><div className="hub-links">{[['dashboard','Dashboard'],['logs','Sistem jurnalı'],['settings','Ayarlar'],['telegram','Telegram'],['news','Xəbər axını']].map(([id,label])=><a key={id} href={'#'+id}>{label}<ArrowUpRight size={16}/></a>)}</div></Card>}</div>;
  if(page==='ai-chat')return <div className="hub-stack">{errorMessage}<Card title="Bazar söhbəti" action={<Cpu size={19}/>}>
   <div className="hub-dialog" role="log" aria-live="polite">{messages.length===0&&<p>Binance cütü seç və trend, risk və ya xəbər konteksti barədə sual ver.</p>}{messages.map((msg,i)=><article key={i} className={'hub-message '+msg.role}><strong>{msg.role==='user'?'Sən':'OXINVO'}</strong><p>{msg.content}</p></article>)}</div>
   {source&&<div className="hub-meta">Son cavabın mənbəyi · {source}</div>}

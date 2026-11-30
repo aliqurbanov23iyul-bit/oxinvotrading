@@ -108,3 +108,24 @@ test('Ollama returns a local model explanation and rejects invented numerical le
  assert.equal(report.conclusion.source,'local');
  assert.deepEqual(report.market,context.market);
 });
+test('Only installed Ollama models can warm up and preparation runs in the background',async t=>{
+ const db=database(':memory:');t.after(()=>db.close());
+ const installed='qwen2.5-coder:7b';
+ let ready;
+ const preload=new Promise(resolve=>{ready=resolve;});
+ const c=createCouncil(db,{fetcher:async(url,options)=>{
+   if(url.endsWith('/api/tags'))return response({models:[{name:installed,digest:'local',size:1024}]});
+   assert.equal(url,'http://127.0.0.1:11434/api/generate');
+   assert.equal(JSON.parse(options.body).keep_alive,'5m');
+   return preload;
+ }});
+ c.saveModel({provider:'ollama',model:installed,enabled:true,priority:1,limit:2});
+ c.saveModel(model('openrouter/free'));
+ await assert.rejects(c.warm({id:2}));
+ const initial=await c.warm({id:1});
+ assert.equal(initial.models[0].warm,'warming');
+ ready(response({done:true}));
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(c.config().models[0].warm,'ready');
+ assert.equal(c.config().models[0].used,0);
+});

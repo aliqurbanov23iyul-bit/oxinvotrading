@@ -11,7 +11,7 @@ Lokal OXINVO Windows Control Center qısayolu backend-in başlanmasını, dayanm
 
 Siqnal istiqaməti, bal, giriş zonası, stop və hədəfləri yerli mühərrik hesablayır. Council hesabatı ticarət açmır və Telegram-a avtomatik siqnal göndərmir. Council hesabatı SQLite-da saxlanılır.
 
-AI Management bölməsində OpenRouter açarını daxil etmək və yalnız `openrouter/free` və provayder kataloqundakı `provider/model:free` identifikatorlarını əlavə etmək mümkündür. Modelin adı canlı kataloqda mövcud olmalıdır. Lokal Ollama üçün kompüterdə əvvəlcədən quraşdırılmış modelin adını daxil et. Gündəlik istifadə sıfırlanması UTC gecə yarısıdır. AI açarı SQLite-a şifrələnmiş şəkildə yazılır. Açmaq üçün istifadəçinin Windows profilindəki `%LOCALAPPDATA%\OXINVO\ai-vault.key` faylı və ya əvvəlcədən təyin edilmiş `OXINVO_AI_MASTER_KEY` tələb olunur. Başqa kompüterə köçürərkən açarı bazadan ayrı saxla.
+AI Management bölməsində OpenRouter açarını daxil etmək və yalnız `openrouter/free` və provayder kataloqundakı `provider/model:free` identifikatorlarını əlavə etmək mümkündür. Modelin adı canlı kataloqda mövcud olmalıdır. Lokal Ollama üçün kompüterdə əvvəlcədən quraşdırılmış modelin adını daxil et. İlk açılış ləngdirsə «Lokal modeli hazırla» düyməsi modeli arxa planda yükləyir. Gündəlik istifadə sıfırlanması UTC gecə yarısıdır. AI açarı SQLite-a şifrələnmiş şəkildə yazılır. Açmaq üçün istifadəçinin Windows profilindəki `%LOCALAPPDATA%\OXINVO\ai-vault.key` faylı və ya əvvəlcədən təyin edilmiş `OXINVO_AI_MASTER_KEY` tələb olunur. Başqa kompüterə köçürərkən açarı bazadan ayrı saxla.
 
 ## Vercel və Cloudflare
 

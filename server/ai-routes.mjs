@@ -30,6 +30,7 @@ export function aiRoutes({db,profile,key,route,analyze,queryNews,setEnabled,sett
   }
   route('get','/ai/config',()=>engine.config());
   route('put','/ai/model',req=>engine.saveModel(req.body??{}));
+  route('post','/ai/warm',req=>engine.warm(req.body));
   route('put','/ai/key',req=>engine.setKey(req.body));
   route('put','/ai/assignment',req=>engine.assign(req.body));
   route('get','/ai/reports',()=>engine.history());
