@@ -9,3 +9,5 @@ backups/
 *.log
 *.db*
 *.sqlite*
+
+OXINVO-Control-Center.exe

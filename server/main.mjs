@@ -13,6 +13,7 @@ import { paper, runBacktest } from './paper.mjs';
 import { telegram, refreshNews, newsSources } from './integrations.mjs';
 import { explain } from './providers.mjs';
 import { createTelegramUi, signalCard } from './telegram-ui.mjs';
+import { desktopControl, instanceId } from './desktop-control.mjs';
 
 const root=dirname(dirname(fileURLToPath(import.meta.url)));
 const fromFile=path=>existsSync(path)?parseEnv(readFileSync(path,'utf8')):{};
@@ -73,20 +74,23 @@ export function createApp({dbPath=resolve(root,'data/oxinvo.sqlite'),overrides={
   }
   const analyses=()=>json(db.prepare('SELECT * FROM analyses ORDER BY id DESC LIMIT 30').all());
   async function scan() {
-    if(scanning) return;
+    if(scanning||!settings().enabled) return;
     scanning=true;
     const s=settings(), now=Date.now();
     Object.assign(scanner,{status:'scanning',progress:0,total:s.symbols.length*s.timeframes.length,error:null});
     try {
       await market.get('ping',10);
       for(const symbol of s.symbols) {
-        if(closed) break;
+        if(closed||!settings().enabled) break;
         try {
           const quote=await market.quote(symbol);
+          if(closed||!settings().enabled) break;
           db.prepare('INSERT INTO snapshots VALUES(?,?,?) ON CONFLICT(symbol) DO UPDATE SET at=excluded.at,data=excluded.data').run(symbol,quote.time,JSON.stringify(quote));
           if(s.notifications.market&&Math.abs(quote.change)>=10) void bot.notify('volatility:'+symbol+':'+Math.floor(now/86400000),lang=>symbol+(lang==='en'?' 24h move ':' · 24 saatlıq dəyişmə ')+fmt(quote.change)+'%');
           for(const timeframe of s.timeframes) {
+            if(closed||!settings().enabled) break;
             const result=await analyze(symbol,timeframe,false,quote);
+            if(closed||!settings().enabled) break;
             scanner.progress++;
             if(result.direction==='WAIT'||result.stop<=0||result.targets.some(x=>x<=0)) continue;
             const previous=db.prepare("SELECT 1 FROM signals WHERE symbol=? AND direction=? AND json_extract(data,'$.timeframe')=? AND (at>? OR (status IN ('Pending','Active','TP1 Hit','TP2 Hit') AND expires>?))").get(symbol,result.direction,timeframe,now-Math.max(s.interval*1000,frames[timeframe]),now);
@@ -98,12 +102,12 @@ export function createApp({dbPath=resolve(root,'data/oxinvo.sqlite'),overrides={
         } catch(error) {scanner.error=error.message;if(error.message.includes('rate limit')) break;}
       }
       scannerFailures=0;
-      scanner.status=scanner.error?'degraded':'online';
+      scanner.status=!settings().enabled?'paused':scanner.error?'degraded':'online';
       scanner.last=Date.now();
     } catch(error) {
       Object.assign(scanner,{status:'unavailable',error:error.message,last:Date.now()});
       log('warn',error.message);
-      if(++scannerFailures===3&&s.notifications.system) void bot.notify('scanner:'+Math.floor(now/3600000),lang=>lang==='en'?'OXINVO · Scanner failed three consecutive market checks.':'OXINVO · Skaner ardıcıl üç bazar yoxlamasından keçmədi.');
+      if(++scannerFailures===3&&s.notifications.system&&settings().enabled) void bot.notify('scanner:'+Math.floor(now/3600000),lang=>lang==='en'?'OXINVO · Scanner failed three consecutive market checks.':'OXINVO · Skaner ardıcıl üç bazar yoxlamasından keçmədi.');
     } finally {
       scanning=false;
       nextScan=Date.now()+s.interval*1000;
@@ -138,7 +142,7 @@ export function createApp({dbPath=resolve(root,'data/oxinvo.sqlite'),overrides={
           if(hit>prior) next='TP'+hit+' Hit';
         }
         if(next!==row.status&&update.run(next,row.id,row.status).changes&&['TP3 Hit','Stop Loss Hit'].includes(next)&&
-          row.score>=Math.max(80,settings().minimum)&&settings().notifications.signals) {
+          row.score>=Math.max(80,settings().minimum)&&settings().enabled&&settings().notifications.signals) {
           void bot.notify('signal:'+row.id+':'+next,lang=>row.symbol+' '+row.direction+' · '+
             (lang==='en'?next:next==='TP3 Hit'?'Üçüncü hədəfə çatdı':'Stop səviyyəsinə çatdı')+' · '+fmt(price));
         }
@@ -146,7 +150,12 @@ export function createApp({dbPath=resolve(root,'data/oxinvo.sqlite'),overrides={
       await trading.snapshot(true);
     } finally {tracking=false;}
   }
-  const setEnabled=enabled=>{saveSettings({...settings(),enabled}); if(enabled) nextScan=0; else if(!scanning) scanner.status='paused';};
+  const setEnabled=enabled=>{
+    const s=settings();
+    if(s.enabled!==enabled)saveSettings({...s,enabled});
+    if(enabled){nextScan=0;if(!scanning)scanner.status='waiting';}
+    else scanner.status='paused';
+  };
   const resolveSymbol=s=>{const symbol=(s||'BTCUSDT').toUpperCase().replace('/','');if(!validSymbol(symbol)) throw new Error('Invalid USDT pair');return symbol;};
   const telegramUi=createTelegramUi({
     settings,status,snapshots,signals:reads,news:queryNews,quote:market.quote,
@@ -231,6 +240,22 @@ export function createApp({dbPath=resolve(root,'data/oxinvo.sqlite'),overrides={
     log('error','HTTP request failed ('+(error.code||'internal')+')');
     res.status(500).json({error:'Internal error'});
   });
+  let desktop;
+  function enableDesktop() {
+    const local=cfg.LOCALAPPDATA, instance=cfg.OXINVO_RUNTIME_INSTANCE;
+    if(!local||!instanceId.test(instance??'')||desktop)return;
+    let lastError=0;
+    desktop=desktopControl({
+      folder:resolve(local,'OXINVO','Control',instance),setEnabled,
+      status:()=>{
+        const current=settings();
+        return {instance,backend:'online',scanner:scanner.status,enabled:current.enabled,
+          telegram:bot.state.status,binanceRest:market.state.rest,binanceSocket:market.state.socket,
+          news,newsCount:current.newsSources.length,sqlite:db.prepare('SELECT 1 AS ok').get().ok===1?'online':'unavailable'};
+      },
+      onError:code=>{if(Date.now()-lastError>60000){lastError=Date.now();log('warn','Desktop control unavailable ('+code+')');}}
+    });
+  }
   const timers=[];
   const periodic=(fn,ms)=>{const run=()=>{if(!closed) void Promise.resolve().then(fn).catch(()=>{if(!closed) log('warn','Background task failed');});};run();timers.push(setInterval(run,ms));};
   if(jobs) {
@@ -254,7 +279,7 @@ export function createApp({dbPath=resolve(root,'data/oxinvo.sqlite'),overrides={
     log('info','OXINVO started');
 
   }
-  return {app,db,close(){closed=true;for(const timer of timers) clearInterval(timer);bot.stop();market.stop();db.close();}};
+  return {app,db,enableDesktop,close(){closed=true;desktop?.close();for(const timer of timers) clearInterval(timer);bot.stop();market.stop();db.close();}};
 }
 
 if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)) {
@@ -263,7 +288,7 @@ if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)) {
     console.log('SQLite integrity:',app.db.prepare('PRAGMA quick_check').get().quick_check);
     app.close();
   } else {
-    const server=app.app.listen(3000,'127.0.0.1',()=>console.log('OXINVO listening on 127.0.0.1:3000'));
+    const server=app.app.listen(3000,'127.0.0.1',()=>{try{app.enableDesktop();}catch{console.error('OXINVO desktop control directory unavailable');}console.log('OXINVO listening on 127.0.0.1:3000');});
     server.on('error',error=>{console.error('Listen failed:',error.code);app.close();process.exit(1);});
     function stop(){server.close(()=>{app.close();process.exit(0);});setTimeout(()=>process.exit(1),10000).unref();}
     process.on('SIGINT',stop);process.on('SIGTERM',stop);process.on('message',message=>{if(message==='shutdown') stop();});
