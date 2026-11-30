@@ -1,6 +1,0 @@
-{
-  "name": "OXINVO — Private AI Crypto Signal Bot",
-  "description": "Şəxsi istifadə üçün 24/7 kriptovalyuta bazar analizi, texniki analiz, Telegram siqnal botu və Paper Trading sistemi.",
-  "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
-}
