@@ -1,3 +1,5 @@
+import { z } from 'zod';
+
 const sources={
   CoinDesk:'https://www.coindesk.com/arc/outboundfeeds/rss/',
   Cointelegraph:'https://cointelegraph.com/rss',
@@ -32,26 +34,41 @@ export async function refreshNews(db,selected) {
   db.prepare('DELETE FROM news WHERE at<?').run(Date.now()-30*86400000);
   return Object.fromEntries(selected.map((name,i)=>[name,feeds[i].status==='fulfilled'?'online':(feeds[i].reason?.cause?.code||feeds[i].reason?.message||'unavailable')]));
 }
+const telegramResponse=z.object({ok:z.literal(true),result:z.unknown()});
+const telegramBot=z.object({username:z.string().min(1).max(32)});
+const telegramUpdates=z.array(z.object({update_id:z.int().nonnegative(),message:z.unknown().optional()}));
+const telegramMessage=z.object({message_id:z.int().positive()});
+const telegramErrorCode=error=>['ENOTFOUND','EAI_AGAIN','EACCES','ECONNREFUSED','ECONNRESET','ETIMEDOUT'].includes(error?.cause?.code)?error.cause.code:null;
 export function telegramAllowed(message,ids) {
-  return message?.chat?.type==='private' && !message?.from?.is_bot && ids.includes(String(message?.from?.id)) && ids.includes(String(message?.chat?.id));
+  const userId=message?.from?.id;
+  return message?.chat?.type==='private' && !message?.from?.is_bot &&
+    Number.isSafeInteger(userId) && userId>0 && message.chat.id===userId && ids.includes(String(userId));
 }
-export function telegram(db,config,settings,commands) {
+export function telegram(db,config,settings,commands,{fetcher=fetch}={}) {
   const state={status:config.TELEGRAM_BOT_TOKEN?'waiting':'unconfigured',last:null,error:null};
   const token=config.TELEGRAM_BOT_TOKEN;
-  let active=false, offset=0, controller, timer;
-  async function api(method,body,timeout=12000) {
-    if(!token || !/^\d+:[A-Za-z0-9_-]+$/.test(token)) throw new Error('Telegram token is missing or invalid');
-    const response=await fetch('https://api.telegram.org/bot'+token+'/'+method,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:controller?AbortSignal.any([controller.signal,AbortSignal.timeout(timeout)]):AbortSignal.timeout(timeout)});
+  let active=false, stopped=false, offset=0, controller, timer, lastTest=0;
+  async function api(method,body,schema,timeout=12000) {
+    if(!token || !/^\d{5,16}:[A-Za-z0-9_-]{20,100}$/.test(token)) throw new Error('Telegram token is missing or invalid');
+    let response;
+    try {
+      const signal=controller?AbortSignal.any([controller.signal,AbortSignal.timeout(timeout)]):AbortSignal.timeout(timeout);
+      response=await fetcher('https://api.telegram.org/bot'+token+'/'+method,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal});
+    } catch(error) {
+      const code=telegramErrorCode(error);
+      throw new Error(code?'Telegram network '+code:'Telegram network unavailable');
+    }
     if(!response.ok) throw new Error('Telegram HTTP '+response.status);
-    const data=await response.json();
-    if(!data.ok) throw new Error('Telegram request failed');
-    return data.result;
+    const data=telegramResponse.safeParse(await response.json().catch(()=>null));
+    const result=data.success&&schema.safeParse(data.data.result);
+    if(!result||!result.success) throw new Error('Telegram returned an invalid response');
+    return result.data;
   }
-  const send=(chat,text)=>api('sendMessage',{chat_id:chat,text:String(text).slice(0,3900),link_preview_options:{is_disabled:true}});
+  const send=(chat,text)=>api('sendMessage',{chat_id:chat,text:String(text).slice(0,3900),link_preview_options:{is_disabled:true}},telegramMessage);
   async function poll() {
     if(!active) return;
     try {
-      const updates=await api('getUpdates',{offset,timeout:20,allowed_updates:['message']},27000);
+      const updates=await api('getUpdates',{offset,timeout:20,allowed_updates:['message']},telegramUpdates,27000);
       Object.assign(state,{status:'online',last:Date.now(),error:null});
       for(const update of updates) {
         offset=update.update_id+1;
@@ -67,25 +84,34 @@ export function telegram(db,config,settings,commands) {
         }
       }
     } catch(error) {
-      if(active) Object.assign(state,{status:'unavailable',error:error.cause?.code||(/Telegram HTTP \d+/.test(error.message)?error.message:'Connection error')});
+      if(active) Object.assign(state,{status:'unavailable',error:error.message});
     }
     if(active) timer=setTimeout(poll,state.status==='online'?100:8000);
   }
   return {
     state,
-    start(){if(token){controller=new AbortController(); active=true; void poll();}},
-    stop(){active=false; clearTimeout(timer); controller?.abort();},
+    start(){if(token&&!active&&!stopped){controller=new AbortController();active=true;void poll();}},
+    stop(){stopped=true;active=false;clearTimeout(timer);controller?.abort();},
     async notify(event,message) {
-      if(!token) return;
+      if(!token||stopped) return;
       for(const chat of settings().telegramIds) {
+        if(stopped) return;
         const result=db.prepare("INSERT OR IGNORE INTO notifications(event,chat,at,status) VALUES(?,?,?,'queued')").run(event,chat,Date.now());
         if(!result.changes) continue;
         let status='delivered';
         try {await send(chat,message);}
         catch {status='failed';}
-        db.prepare('UPDATE notifications SET status=? WHERE event=? AND chat=?').run(status,event,chat);
+        if(!stopped) db.prepare('UPDATE notifications SET status=? WHERE event=? AND chat=?').run(status,event,chat);
       }
     },
-    async test(){const bot=await api('getMe',{});return {username:bot.username};}
+    test(){return api('getMe',{},telegramBot);},
+    async sendTest() {
+      const [recipient]=settings().telegramIds;
+      if(!recipient) throw new Error('Telegram allowlist is empty');
+      if(Date.now()-lastTest<15000) throw new Error('Wait before sending another Telegram test message');
+      lastTest=Date.now();
+      await send(recipient,'OXINVO: Telegram message delivery test.');
+      return {delivered:true};
+    }
   };
 }

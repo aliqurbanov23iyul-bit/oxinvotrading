@@ -3,27 +3,32 @@ import { existsSync, readFileSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseEnv } from 'node:util';
+import { secureHeaders } from './security.mjs';
+import { backtestBody, marketSelection, paperOrder, resetPaper, resourceId, settingsBody, telegramId, validated } from './validation.mjs';
 import { auth } from './auth.mjs';
 import { database, saveBackup } from './db.mjs';
 import { assess, higherFrame } from './analysis.mjs';
 import { createMarket, defaults, validSymbol, frames } from './market.mjs';
 import { paper, runBacktest } from './paper.mjs';
 import { telegram, refreshNews, newsSources } from './integrations.mjs';
-import { explain, supportedProviders } from './providers.mjs';
+import { explain } from './providers.mjs';
 
 const root=dirname(dirname(fileURLToPath(import.meta.url)));
 const fromFile=path=>existsSync(path)?parseEnv(readFileSync(path,'utf8')):{};
 const old=fromFile(resolve(root,'../current-signal-bot/.env'));
-const config={ADMIN_USERNAME:old.ADMIN_USERNAME,ADMIN_PASSWORD_HASH:old.ADMIN_PASSWORD_HASH,TELEGRAM_BOT_TOKEN:old.TELEGRAM_BOT_TOKEN,...fromFile(resolve(root,'.env')),...process.env};
+const localTelegram=process.env.LOCALAPPDATA?fromFile(resolve(process.env.LOCALAPPDATA,'OXINVO','telegram.env')):{};
+const config={ADMIN_USERNAME:old.ADMIN_USERNAME,ADMIN_PASSWORD_HASH:old.ADMIN_PASSWORD_HASH,TELEGRAM_BOT_TOKEN:old.TELEGRAM_BOT_TOKEN,...fromFile(resolve(root,'.env')),...localTelegram,...process.env};
 const baseSettings={theme:'dark',language:'az',enabled:true,interval:300,symbols:defaults,timeframes:['15m','1h'],minimum:70,
-  risk:.01,dailyLoss:1.5,fee:.001,slippage:.0005,telegramIds:(config.TELEGRAM_ALLOWED_IDS||'').split(',').map(x=>x.trim()).filter(x=>/^\d{1,16}$/.test(x)),newsSources,
+  risk:.01,dailyLoss:1.5,fee:.001,slippage:.0005,telegramIds:[],newsSources,
   notifications:{signals:true,system:true,reports:true,market:true},provider:'local'};
 const getNumber=(value,min,max)=>typeof value==='number'&&Number.isFinite(value)&&value>=min&&value<=max;
-const validSettings=s=>s&&['dark','light'].includes(s.theme)&&['az','en'].includes(s.language)&&typeof s.enabled==='boolean'&&Number.isInteger(s.interval)&&getNumber(s.interval,60,86400)&&
-  Array.isArray(s.symbols)&&s.symbols.length>0&&s.symbols.length<=500&&s.symbols.every(validSymbol)&&Array.isArray(s.timeframes)&&s.timeframes.length>0&&s.timeframes.every(f=>Object.hasOwn(frames,f))&&
-  getNumber(s.minimum,0,100)&&getNumber(s.risk,.001,.1)&&getNumber(s.dailyLoss,.01,30)&&getNumber(s.fee,0,.05)&&getNumber(s.slippage,0,.05)&&
-  Array.isArray(s.telegramIds)&&s.telegramIds.length<=50&&s.telegramIds.every(id=>typeof id==='string'&&/^\d{1,16}$/.test(id))&&
-  Array.isArray(s.newsSources)&&s.newsSources.every(source=>newsSources.includes(source))&&['signals','system','reports','market'].every(k=>typeof s.notifications?.[k]==='boolean')&&supportedProviders.includes(s.provider);
+const unique = values => [...new Set(values)];
+function configuredTelegramIds(value) {
+  if(value === undefined) return null;
+  const ids=unique(value.split(',').map(x=>x.trim()).filter(Boolean));
+  if(ids.length>50 || ids.some(id=>!telegramId.safeParse(id).success)) throw new Error('Invalid Telegram allowlist configuration');
+  return ids;
+}
 const json=rows=>rows.map(({data,...row})=>({...JSON.parse(data),...row}));
 const serviceError=error=>/Binance (unavailable|rate limit)/.test(error.message)?503:400;
 const fmt=n=>n===null||n===undefined?'—':Number(n).toLocaleString('en-US',{maximumFractionDigits:8});
@@ -31,11 +36,20 @@ const formatSignal=s=>['OXINVO • '+s.symbol+' '+s.direction,'Entry '+fmt(s.ent
 
 export function createApp({dbPath=resolve(root,'data/oxinvo.sqlite'),overrides={},jobs=true}={}) {
   const cfg={...config,...overrides};
+  const managedIds=configuredTelegramIds(cfg.TELEGRAM_ALLOWED_IDS);
   const db=database(dbPath);
-  const settings=()=>({...baseSettings,...JSON.parse(db.prepare('SELECT body FROM settings').get()?.body||'{}')});
-  const saveSettings=s=>db.prepare('INSERT INTO settings VALUES(1,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body').run(JSON.stringify(s));
+  const storedSettings=()=>({...baseSettings,...JSON.parse(db.prepare('SELECT body FROM settings').get()?.body||'{}')});
+  const settings=()=>{
+    const stored=storedSettings();
+    return {...stored,telegramIds:managedIds??stored.telegramIds.filter(id=>telegramId.safeParse(id).success)};
+  };
+  const settingsView=()=>({...settings(),availableNews:newsSources,telegramIdsManaged:managedIds!==null});
+  const saveSettings=s=>{
+    const persisted=managedIds===null?s:{...s,telegramIds:storedSettings().telegramIds};
+    db.prepare('INSERT INTO settings VALUES(1,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body').run(JSON.stringify(persisted));
+  };
   const log=(level,message)=>db.prepare('INSERT INTO logs(level,message,at) VALUES(?,?,?)').run(level,message,Date.now());
-  const market=createMarket(log), trading=paper(db,market,settings);
+  const market=createMarket(), trading=paper(db,market,settings);
   const scanner={status:'waiting',last:null,error:null,next:null,progress:0,total:0};
   let news={}, fear=null, scanning=false, tracking=false, nextScan=0, closed=false;
   const reads=()=>json(db.prepare('SELECT * FROM signals ORDER BY at DESC LIMIT 5000').all());
@@ -144,20 +158,19 @@ export function createApp({dbPath=resolve(root,'data/oxinvo.sqlite'),overrides={
   const bot=telegram(db,cfg,settings,commands);
   const app=express();
   app.disable('x-powered-by');
-  app.use((req,res,next)=>{
-    res.set({'Content-Security-Policy':"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",'X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','X-Frame-Options':'DENY','Permissions-Policy':'camera=(), microphone=(), geolocation=()','Cross-Origin-Opener-Policy':'same-origin'});
-    if(req.get('host')==='oxinvo.com') res.set('Strict-Transport-Security','max-age=31536000');
-    next();
-  });
+  app.use(secureHeaders);
   app.use(express.json({limit:'32kb'}));
-  app.get('/api/health',(_req,res)=>{res.set('Cache-Control','no-store');const ok=db.prepare('SELECT 1 AS ok').get().ok===1;res.status(ok?200:503).json({status:ok?'online':'offline'});});
+  app.get('/api/health',(_req,res)=>{
+    res.set('Cache-Control','no-store');
+    if(cfg.OXINVO_RUNTIME_INSTANCE) res.set('X-Oxinvo-Instance',cfg.OXINVO_RUNTIME_INSTANCE);
+    const ok=db.prepare('SELECT 1 AS ok').get().ok===1;
+    res.status(ok?200:503).json({status:ok?'online':'offline'});
+  });
   auth(app,db,cfg);
   const route=(method,path,handler)=>app[method]('/api'+path,async(req,res,next)=>{
     try {res.json(await handler(req));} catch(error) {if(error.code?.startsWith('ERR_SQLITE')) return next(error);res.status(serviceError(error)).json({error:error.message});}
   });
-  const inputSymbol=s=>{if(!validSymbol(s)) throw new Error('Invalid USDT pair');return s;};
-  const inputFrame=f=>{if(!Object.hasOwn(frames,f)) throw new Error('Invalid timeframe');return f;};
-  const id=n=>{const value=Number(n);if(!Number.isSafeInteger(value)||value<1) throw new Error('Invalid ID');return value;};
+  const id=value=>validated(resourceId,value,'Invalid ID');
   route('get','/system/status',status);
   route('get','/system/logs',()=>db.prepare('SELECT level,message,at FROM logs ORDER BY id DESC LIMIT 100').all());
   route('get','/dashboard',async()=>({system:status(),paper:await trading.snapshot(),signals:reads().slice(0,60),analyses:analyses().slice(0,6),notifications:alerts().slice(0,6),logs:db.prepare('SELECT level,message,at FROM logs ORDER BY id DESC LIMIT 6').all(),quotes:await Promise.allSettled(defaults.slice(0,2).map(market.quote))}));
@@ -165,46 +178,46 @@ export function createApp({dbPath=resolve(root,'data/oxinvo.sqlite'),overrides={
   route('get','/market/scanner',()=>({scanner,snapshots:snapshots()}));
   route('post','/market/scan',()=>{if(!scanning) void scan();return scanner;});
   route('get','/market/chart',async req=>{
-    const symbol=inputSymbol(req.query.symbol), timeframe=inputFrame(req.query.timeframe);
+    const {symbol,timeframe}=validated(marketSelection,req.query,'Invalid market selection');
     const [candles,quote,depth,derivatives]=await Promise.all([market.candles(symbol,timeframe),market.quote(symbol).catch(()=>null),market.depth(symbol).catch(()=>null),market.derivatives(symbol)]);
     return {candles,quote,depth,derivatives,signals:reads().filter(row=>row.symbol===symbol&&row.timeframe===timeframe)};
   });
   route('get','/analyses',analyses);
-  route('post','/analyses',req=>analyze(inputSymbol(req.body.symbol),inputFrame(req.body.timeframe),true));
+  route('post','/analyses',req=>{
+    const {symbol,timeframe}=validated(marketSelection,req.body,'Invalid market selection');
+    return analyze(symbol,timeframe,true);
+  });
   route('get','/signals',reads);
   route('post','/signals/:id/cancel',req=>({ok:Boolean(db.prepare("UPDATE signals SET status='Cancelled' WHERE id=? AND status IN ('Pending','Active','TP1 Hit','TP2 Hit')").run(id(req.params.id)).changes)}));
   route('get','/paper',()=>trading.snapshot());
   route('post','/paper',async req=>{
-    const {symbol,direction,stop,target}=req.body;
-    if(!['LONG','SHORT'].includes(direction)||!getNumber(stop,Number.MIN_VALUE,1e9)||!getNumber(target,Number.MIN_VALUE,1e9)) throw new Error('Invalid simulation order');
-    const result=await trading.open(inputSymbol(symbol),direction,stop,target);
+    const {symbol,direction,stop,target}=validated(paperOrder,req.body,'Invalid simulation order');
+    const result=await trading.open(symbol,direction,stop,target);
     await trading.snapshot(true);
     return result;
   });
   route('post','/paper/:id/close',async req=>{const result=await trading.close(id(req.params.id));await trading.snapshot(true);return result;});
-  route('post','/paper/reset',req=>{if(req.body.confirm!=='RESET') throw new Error('Confirmation required');trading.reset();return {ok:true};});
+  route('post','/paper/reset',req=>{validated(resetPaper,req.body,'Confirmation required');trading.reset();return {ok:true};});
   route('get','/news',()=>({sources:news,articles:queryNews()}));
   route('post','/news/refresh',async()=>{news=await refreshNews(db,settings().newsSources);return {sources:news,articles:queryNews()};});
   route('get','/telegram',()=>({state:bot.state,notifications:alerts(),allowed:settings().telegramIds,commands:Object.keys(commands)}));
   route('post','/telegram/test',bot.test);
-  route('get','/settings',()=>({...settings(),availableNews:newsSources}));
+  route('post','/telegram/send-test',bot.sendTest);
+  route('get','/settings',settingsView);
   route('put','/settings',req=>{
-    if(!validSettings(req.body)) throw new Error('Invalid settings');
-    const s=Object.fromEntries(Object.keys(baseSettings).map(key=>[key,Array.isArray(req.body[key])?[...new Set(req.body[key])]:req.body[key]]));
-    saveSettings(s);nextScan=0;return s;
+    const body=validated(settingsBody,req.body,'Invalid settings');
+    const next=Object.fromEntries(Object.entries(body).map(([key,value])=>[key,Array.isArray(value)?unique(value):value]));
+    saveSettings(next);nextScan=0;return settingsView();
   });
   route('post','/system/backup',async()=>({name:await saveBackup(db,resolve(root,'backups'))}));
   route('get','/backtests',()=>json(db.prepare("SELECT id,at,json_remove(data,'$.trades','$.equityCurve') data FROM backtests ORDER BY id DESC LIMIT 30").all()));
   route('get','/backtests/:id',req=>{const row=db.prepare('SELECT data FROM backtests WHERE id=?').get(id(req.params.id));if(!row) throw new Error('Backtest not found');return JSON.parse(row.data);});
   let backtesting=false;
   route('post','/backtests',async req=>{
-    const {symbol,timeframe,strategy,start,end,balance,risk,fee,slippage}=req.body;
-    inputSymbol(symbol);inputFrame(timeframe);
-    if(!['standard','strict'].includes(strategy)||!getNumber(balance,1,1e7)||!getNumber(risk,.001,.1)||!getNumber(fee,0,.05)||!getNumber(slippage,0,.05)||!getNumber(start,1483228800000,Date.now())||!getNumber(end,start+frames[timeframe],Date.now()+86400000)) throw new Error('Invalid backtest parameters');
+    const parameters=validated(backtestBody,req.body,'Invalid backtest parameters');
     if(backtesting) throw new Error('A backtest is already running');
     backtesting=true;
     try {
-      const parameters={symbol,timeframe,strategy,start,end,balance,risk,fee,slippage};
       const result={...await runBacktest(market,parameters),parameters};
       db.prepare('INSERT INTO backtests(at,data) VALUES(?,?)').run(Date.now(),JSON.stringify(result));
       return result;

@@ -2,7 +2,8 @@
 
 `oxinvo.com` domeni üçün nəzərdə tutulan marşrut Cloudflare Tunnel → Windows üzərində `127.0.0.1:3000` → Express → Vite frontend, same-origin API və SQLite-dır. Yalnız `dist` qovluğu HTTP üzərindən təqdim olunur.
 
-- Express administrator sessiyalarını SQLite-da saxlayır. Argon2id heş, HttpOnly və SameSite sessiya kukisi, origin və CSRF yoxlaması, vaxtı bitən sessiyalar və giriş limiti tətbiq olunur.
+- Express administrator sessiyalarını SQLite-da saxlayır. Helmet təhlükəsizlik başlıqlarını, Zod isə API girişlərini və Telegram cavablarının istifadə olunan sahələrini yoxlayır. Argon2id heş, HttpOnly və SameSite sessiya kukisi, origin və CSRF yoxlaması, vaxtı bitən sessiyalar və giriş limiti tətbiq olunur.
+- TradingView Lightweight Charts terminalda şamlar, həcm, EMA, siqnal markerləri və virtual kapital qrafikini göstərir.
 - Binance Spot REST və WebSocket ictimai məlumatları oxuyur. Köhnə qiymətlər portfel qiymətləndirilməsində istifadə edilmir.
 - Analiz mühərriki bağlanmış şamlarla işləyir. Bir neçə zaman intervalı və son xəbərlərin istiqaməti analiz balına təsir edə bilər. Bu bal kalibrə edilmiş ehtimal deyil.
 - Paper Trading hər mövqe üçün risk ölçüsü, virtual 1× marja, komissiya və qiymət sürüşməsi hesablayır. Günlük limit UTC üzrə reallaşmış zərərə əsaslanır.

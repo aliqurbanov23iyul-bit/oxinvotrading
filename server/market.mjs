@@ -5,7 +5,7 @@ export const validSymbol = symbol => typeof symbol === 'string' && /^[A-Z0-9]{2,
 export const defaults = ['BTCUSDT','ETHUSDT','SOLUSDT','BNBUSDT','XRPUSDT'];
 const positive = n => Number.isFinite(n) && n > 0;
 
-export function createMarket(log) {
+export function createMarket() {
   const state = { rest:'waiting', socket:'waiting', last:null, error:null };
   const cache = new Map(), quotes = new Map(), active = new Map();
   let blocked = 0, socket, retry, heartbeat, failures = 0, stopped = false, preferred = 0;

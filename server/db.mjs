@@ -5,12 +5,21 @@ import { dirname, join } from 'node:path';
 export function database(path) {
   if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
   const db = new DatabaseSync(path);
-  db.exec('PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;');
+  try {
+    db.exec('PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;');
+    transaction(db,()=>migrate(db));
+    return db;
+  } catch (error) {
+    db.close();
+    throw error;
+  }
+}
+
+function migrate(db) {
   const version = db.prepare('PRAGMA user_version').get().user_version;
   if (version > 2) throw new Error('Database schema is newer than this application');
   if (!version) {
     db.exec(`
-      BEGIN IMMEDIATE;
       CREATE TABLE settings (id INTEGER PRIMARY KEY CHECK(id=1), body TEXT NOT NULL);
       CREATE TABLE admin (id INTEGER PRIMARY KEY CHECK(id=1), username TEXT NOT NULL, hash TEXT NOT NULL);
       CREATE TABLE sessions (id TEXT PRIMARY KEY, csrf TEXT NOT NULL, expires INTEGER NOT NULL);
@@ -30,14 +39,11 @@ export function database(path) {
       CREATE TABLE news (url TEXT PRIMARY KEY, at INTEGER NOT NULL, data TEXT NOT NULL);
       CREATE TABLE notifications (id INTEGER PRIMARY KEY, event TEXT NOT NULL, chat TEXT NOT NULL, at INTEGER NOT NULL, status TEXT NOT NULL, UNIQUE(event,chat));
       CREATE TABLE backtests (id INTEGER PRIMARY KEY, at INTEGER NOT NULL, data TEXT NOT NULL);
-      PRAGMA user_version=1;
-      COMMIT;
     `);
   }
   if (version < 2) {
-    db.exec('BEGIN IMMEDIATE; ALTER TABLE positions ADD COLUMN tracked_until INTEGER NOT NULL DEFAULT 0; PRAGMA user_version=2; COMMIT;');
+    db.exec('ALTER TABLE positions ADD COLUMN tracked_until INTEGER NOT NULL DEFAULT 0; PRAGMA user_version=2;');
   }
-  return db;
 }
 
 export function transaction(db, operation) {

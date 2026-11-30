@@ -1,0 +1,26 @@
+export default [
+  {ignores:['**/node_modules/**','dist/**','runtime/**','data/**','backups/**']},
+  {
+    files:['**/*.mjs'],
+    languageOptions:{
+      ecmaVersion:'latest',
+      sourceType:'module',
+      globals:Object.fromEntries([
+        'AbortController','AbortSignal','Buffer','Response','URL','URLSearchParams','WebSocket',
+        'clearInterval','clearTimeout','console','fetch','process','setImmediate','setInterval','setTimeout'
+      ].map(name=>[name,'readonly']))
+    },
+    rules:{
+      'no-undef':'error',
+      'no-unused-vars':['error',{argsIgnorePattern:'^_',caughtErrorsIgnorePattern:'^_',varsIgnorePattern:'^_'}],
+      'no-unreachable':'error',
+      'no-dupe-keys':'error',
+      'no-constant-binary-expression':'error',
+      'no-unsafe-finally':'error',
+      'no-redeclare':'error',
+      'no-shadow-restricted-names':'error',
+      'no-async-promise-executor':'error',
+      'eqeqeq':['error','always']
+    }
+  }
+];

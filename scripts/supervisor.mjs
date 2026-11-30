@@ -1,4 +1,5 @@
 import { fork } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { mkdirSync, openSync, closeSync, readFileSync, writeFileSync, unlinkSync, existsSync, appendFileSync } from 'node:fs';
 import { resolve,dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -23,10 +24,12 @@ function finish(){clearInterval(control);clearTimeout(retry);remove(info);remove
 function stopChild(){if(stopping)return;stopping=true;clearTimeout(retry);if(child?.connected)child.send('shutdown');else if(!child)finish();}
 function spawn(){
   if(stopping)return;
-  child=fork(resolve(root,'server/main.mjs'),[],{cwd:root,stdio:['ignore',logfile,logfile,'ipc'],windowsHide:true});
-  writeFileSync(info,JSON.stringify({supervisorPid:process.pid,backendPid:child.pid}));
+  const instance=randomUUID();
+  child=fork(resolve(root,'server/main.mjs'),[],{cwd:root,env:{...process.env,OXINVO_RUNTIME_INSTANCE:instance},stdio:['ignore',logfile,logfile,'ipc'],windowsHide:true});
+  const backendPid=child.pid;
+  writeFileSync(info,JSON.stringify({supervisorPid:process.pid,backendPid,instance}));
   child.on('exit',(code,signal)=>{
-    appendFileSync(output,new Date().toISOString()+' backend exit '+code+' '+(signal||'')+'\n');
+    appendFileSync(output,JSON.stringify({at:new Date().toISOString(),event:'backend-exit',backendPid,code,signal,requestedStop:stopping})+'\n');
     child=null;
     if(stopping) finish();else retry=setTimeout(spawn,2500);
   });

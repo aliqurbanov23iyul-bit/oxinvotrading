@@ -1,6 +1,6 @@
 import { readFileSync, existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 const require=createRequire(import.meta.url);
 const manifest=JSON.parse(readFileSync(new URL('../package.json',import.meta.url),'utf8'));
 for(const [name,version] of Object.entries({...manifest.dependencies,...manifest.devDependencies})) {
