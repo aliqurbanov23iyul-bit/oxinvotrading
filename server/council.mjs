@@ -170,7 +170,8 @@ export function createCouncil(db,{profile,key,fetcher=fetch,now=Date.now}={}) {
       const facts={symbol,timeframe,fresh:market.fresh,direction:market.direction,risk:market.risk,
         evidence:market.evidence?.map(({id,state})=>[id,state]),trend:market.trends?.map(frame=>frame.trend),
         news:news.slice(0,role==='news'?4:2).map(item=>({text:item.title.slice(0,115),sentiment:item.sentiment})),
-        facts:context.tools};
+        facts:context.tools,
+        levels:['risk','critic','strategy'].includes(role)?{entry:market.entry,stop:market.stop,targets:market.targets,rr:riskGate(market).rr}:undefined};
       const review=peers.map(({role,text,stance})=>({role,stance,text:text.slice(0,120)}));
       const input=[{role:'system',content:prompt},{role:'user',content:JSON.stringify({facts,peers:review})},...messages];
       let attempts=0;

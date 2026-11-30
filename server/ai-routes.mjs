@@ -19,7 +19,10 @@ export function aiService({db,profile,key,analyze,queryNews,market:source,settin
   const engine=createCouncil(db,{profile,key});
   let running=false;
   const signalHistory=db.prepare('SELECT status,count(*) count FROM signals WHERE symbol=? AND at>=? GROUP BY status LIMIT 12');
-  const backtests=db.prepare("SELECT at,json_extract(data,'$.metrics') metrics FROM backtests WHERE json_extract(data,'$.symbol')=? ORDER BY at DESC LIMIT 3");
+  const backtests=db.prepare(`SELECT at,json_object('winRate',json_extract(data,'$.winRate'),
+    'trades',json_extract(data,'$.total'),'profitFactor',json_extract(data,'$.profitFactor'),
+    'maxDrawdown',json_extract(data,'$.maxDrawdown'),'interval',json_extract(data,'$.parameters.timeframe')) metrics
+    FROM backtests WHERE json_extract(data,'$.parameters.symbol')=? ORDER BY at DESC LIMIT 3`);
   const positions=db.prepare('SELECT count(*) trades, sum(pnl) pnl FROM positions WHERE symbol=? AND closed IS NOT NULL');
   async function run(input,action,lang) {
     if(running)throw Error('AI analizi gedir. Bitdikdən sonra yenidən cəhd et.');
