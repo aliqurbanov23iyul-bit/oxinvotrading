@@ -40,3 +40,40 @@ test('Gateway recovers market values from Vercel query and excludes route metada
  await forward({method:'GET',url:'/api/gateway?path=market%2Fchart',query:{__oxinvo_route:'market/chart',symbol:'BTCUSDT',timeframe:'15m'},headers:{}},res);
  assert.equal(res.code,200);
 });
+
+test('Gateway uses the configured Windows API origin and rejects unexpected upstreams', async () => {
+ const request={method:'GET',url:'/api/health',headers:{}};
+ const response=()=>({code:0,setHeader(){},status(code){this.code=code;return this;},send(){return this;},json(){return this;}});
+ const allowed=response();
+ await gateway(async url=>{
+  assert.equal(url.href,'https://api.oxinvo.com/api/health');
+  return reply({status:'online'});
+ },{upstream:'https://api.oxinvo.com/'})(request,allowed);
+ assert.equal(allowed.code,200);
+
+ let upstreamCalls=0;
+ for(const upstream of ['', 'http://api.oxinvo.com','https://example.com','https://api.oxinvo.com/api/']){
+  const denied=response();
+  await gateway(async()=>{upstreamCalls++;return reply({status:'online'});},{upstream})(request,denied);
+  assert.equal(denied.code,503);
+ }
+ assert.equal(upstreamCalls,0);
+});
+
+test('Preview forwards health reads and blocks production backend writes', async () => {
+ const response=()=>({code:0,setHeader(){},status(code){this.code=code;return this;},send(){return this;},json(){return this;}});
+ const calls=[];
+ const handle=gateway(async url=>{
+  calls.push(url.pathname);
+  return reply({status:'online'});
+ },{preview:true,upstream:'https://api.oxinvo.com'});
+ const health=response();
+ await handle({method:'GET',url:'/api/health',headers:{}},health);
+ assert.equal(health.code,200);
+ for(const url of ['/api/auth/login','/api/paper/start','/api/ai/reports']){
+  const write=response();
+  await handle({method:'POST',url,headers:{'content-type':'application/json'},body:{}},write);
+  assert.equal(write.code,403);
+ }
+ assert.deepEqual(calls,['/api/health']);
+});

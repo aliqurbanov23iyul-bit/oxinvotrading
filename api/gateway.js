@@ -1,4 +1,12 @@
-const origin='https://api.oxinvo.com';
+const backendOrigin='https://api.oxinvo.com';
+
+function configuredOrigin(value) {
+  try {
+    const url=new URL(value);
+    if(url.origin===backendOrigin&&!url.username&&!url.password&&url.pathname==='/'&&!url.search&&!url.hash)return url.origin;
+  }catch{}
+  return null;
+}
 const methods=new Set(['GET','HEAD','POST','PUT','DELETE','PATCH']);
 const inbound=['cookie','origin','content-type','x-csrf-token'];
 const outbound=['content-type','retry-after','www-authenticate'];
@@ -7,7 +15,11 @@ function offline(res) {
   return res.status(503).json({status:'offline',error:'Lokal OXINVO backend hazırda əlçatmazdır.'});
 }
 
-export function gateway(fetcher=fetch,{preview=process.env.VERCEL_ENV==='preview'}={}) {
+export function gateway(fetcher=fetch,{
+  preview=process.env.VERCEL_ENV==='preview',
+  upstream=process.env.API_UPSTREAM_URL??(process.env.VERCEL_ENV==='production'?'':backendOrigin)
+}={}) {
+  const origin=configuredOrigin(upstream);
   return async function handle(req,res) {
     res.setHeader('Cache-Control','no-store, private');
     const url=new URL(req.url,'https://oxinvo.com');
@@ -30,6 +42,7 @@ export function gateway(fetcher=fetch,{preview=process.env.VERCEL_ENV==='preview
     if(/^\/api\/ai\/key\/?$/i.test(path))return res.status(403).json({error:'Configure API keys on the local Windows backend.'});
     if(!methods.has(req.method))return res.status(405).json({error:'Method not allowed'});
     if(preview&&!['GET','HEAD'].includes(req.method))return res.status(403).json({error:'Preview is read-only against the production Windows backend.'});
+    if(!origin)return offline(res);
     const headers={accept:'application/json'};
     for(const key of inbound)if(typeof req.headers[key]==='string')headers[key]=req.headers[key];
     const write=!['GET','HEAD'].includes(req.method);

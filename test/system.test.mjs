@@ -66,6 +66,31 @@ test('HTTP health response, same-origin SPA and private paths',async t=>{
   assert.equal(home.status,200);assert.match(home.text,/OXINVO/);assert.match(home.head,/content-security-policy:/i);
   assert.doesNotMatch(home.head,/upgrade-insecure-requests/i);
 });
+test('Public markets returns live ticker fields without an admin session', async t => {
+  const tickerTime=Date.now();
+  const calls=[];
+  t.mock.method(globalThis,'fetch',async address=>{
+    const url=new URL(address);
+    calls.push(url.pathname);
+    if(url.pathname.endsWith('/exchangeInfo')){
+      return Response.json({symbols:[
+        {symbol:'BTCUSDT',quoteAsset:'USDT',status:'TRADING',isSpotTradingAllowed:true},
+        {symbol:'ETHUSDT',quoteAsset:'USDT',status:'TRADING',isSpotTradingAllowed:true}
+      ]});
+    }
+    if(url.pathname.endsWith('/ticker/24hr')){
+      return Response.json([{symbol:'BTCUSDT',lastPrice:'90000',priceChangePercent:'1.5',quoteVolume:'19000000',closeTime:tickerTime}]);
+    }
+    return new Response(null,{status:404});
+  });
+  const x=openApp();
+  t.after(()=>x.close());
+  const result=await request(x.app,'/api/public/markets');
+  assert.equal(result.status,200);
+  assert.deepEqual(result.json(),{rows:[{symbol:'BTCUSDT',price:90000,change:1.5,volume:19000000,time:tickerTime}]});
+  assert.deepEqual(calls,['/api/v3/exchangeInfo','/api/v3/ticker/24hr']);
+});
+
 test('Virtual starting balance is optional and preserves existing account history',async t=>{
   const x=openApp();t.after(()=>x.close());
   const anonymous=await request(x.app,'/api/paper/start',{method:'POST',body:{balance:100},headers:{origin}});
