@@ -4,7 +4,7 @@ import {database} from '../server/db.mjs';
 import {createMarket} from '../server/market.mjs';
 import {structureTools,returnCorrelation} from '../server/market-intelligence.mjs';
 import {refreshNews} from '../server/integrations.mjs';
-import {decodeNote} from '../server/ai-note.mjs';
+import {decodeNote,decodeIndicators} from '../server/ai-note.mjs';
 import {statistics} from '../server/paper.mjs';
 
 const sample=(time,close,volume=5)=>({time,open:close-.2,close,low:close-1,high:close+1,end:time+59,volume});
@@ -103,4 +103,11 @@ test('Trade metrics report expectancy, planned reward to risk and closing outcom
   assert.equal(s.averagePlannedRR,2);
   assert.deepEqual(s.outcomes,{takeProfit:1,stopLoss:1,other:0});
   assert.equal(statistics([],[]).expectancy,null);
+});
+
+test('Structured inference rejects valid JSON that misrepresents closed-candle indicators',()=>{
+  const facts={emaFast:20,emaSlow:19,rsi:51,macdHistogram:-3};
+  assert.equal(decodeIndicators('{"ema":"bullish","rsi":"neutral","macd":"bearish"}',facts,'en').status,'ok');
+  assert.equal(decodeIndicators('{"ema":"bullish","rsi":"neutral","macd":"neutral"}',facts).status,'indicator_mismatch');
+  assert.equal(decodeIndicators('{"ema":"bullish","rsi":"neutral","macd":"bearish","trade":"buy"}',facts).status,'invalid_schema');
 });

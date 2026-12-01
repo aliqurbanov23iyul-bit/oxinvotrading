@@ -489,7 +489,7 @@ export function AIHub({ page, expire, t }: Props) {
               </div>
             </Card>
 
-            <AiOperations providers={config.providers ?? []} keys={config.keys} save={data => save('key', data)} busy={busy} onError={fail} t={t} />
+            <AiOperations providers={config.providers ?? []} configuredModels={config.models} keys={config.keys} save={data => save('key', data)} busy={busy} onError={fail} t={t} />
 
             <Card title={t('Role Assignments', 'Agent Təyinatları')} subtitle={t('Pin specific models to specialist AI Council roles or leave on Priority Order.', 'Hər mütəxəssis roluna konkret model təyin et və ya avtomatik prioritet sırasını saxla.')}>
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">

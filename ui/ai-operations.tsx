@@ -26,6 +26,7 @@ type Totals = {
   output: number | null;
   knownCost: number | null;
   unknownCost: number;
+  lastSuccessAt?: number | null;
 };
 type Metrics = {
   models: Totals[];
@@ -75,6 +76,7 @@ function ProviderBrandMark({ id }: { id: string }) {
 
 export function AiOperations({
   providers,
+  configuredModels,
   keys,
   save,
   busy,
@@ -82,6 +84,7 @@ export function AiOperations({
   t
 }: {
   providers: Provider[];
+  configuredModels: { provider: string; model: string; enabled: number }[];
   keys: Record<string, boolean>;
   save: (data: unknown) => void;
   busy: boolean;
@@ -161,6 +164,10 @@ export function AiOperations({
             const status = card.backendName ? catalog[card.backendName] : undefined;
             const configured = card.backendName ? Boolean(keys[card.backendName] || card.backendName === 'ollama') : false;
             const btnState = (card.backendName && probeStatus[card.backendName]) || 'idle';
+            const attempts = metrics?.models.filter(model => model.provider === card.id) ?? [];
+            const latest = metrics?.recent.find(event => event.provider === card.id);
+            const activeModels = configuredModels.filter(model => model.provider === card.id && model.enabled).map(model => model.model);
+            const latestSuccess = Math.max(0, ...attempts.map(model => model.lastSuccessAt ?? 0));
 
             return (
               <SpotlightCard key={card.id} className="p-4 flex flex-col justify-between gap-3.5">
@@ -185,9 +192,14 @@ export function AiOperations({
                   />
                 </div>
 
+                <div className="grid gap-1 text-xs text-[var(--muted)]">
+                  <span>{activeModels.length ? activeModels.join(' · ') : t('No active model', 'Aktiv model yoxdur')}</span>
+                  <span>{latestSuccess ? t('Last success', 'Son uğur') + ' · ' + date(latestSuccess) : t('No successful inference recorded', 'Uğurlu analiz qeydə alınmayıb')}</span>
+                  {latest && <span>{t('Last inference', 'Son analiz') + ' · ' + latest.status + ' · ' + fmt(latest.ms, 0) + ' ms'}</span>}
+                </div>
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--border)] text-xs text-[var(--muted)]">
                   <span>
-                    {status?.ms !== undefined ? `${status.ms} ms` : card.paidBlocked ? t('Approval required', 'Təsdiq tələb olunur') : t('Free / Local', 'Pulsuz / Lokal')}
+                    {status?.ms !== undefined ? t('Catalog', 'Kataloq') + ` · ${status.ms} ms` : card.paidBlocked ? t('Approval required', 'Təsdiq tələb olunur') : t('Free / Local', 'Pulsuz / Lokal')}
                   </span>
 
                   <div className="flex items-center gap-2">
