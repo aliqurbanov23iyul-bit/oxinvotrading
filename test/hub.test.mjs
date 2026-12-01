@@ -73,13 +73,14 @@ test('Vercel API forwards the session and CSRF only to the tunnel and preserves 
   assert.equal(options.headers.cookie,'oxinvo_session=test');
   assert.equal(options.headers.origin,'https://oxinvo.com');
   assert.equal(options.headers['x-csrf-token'],'example');
+  assert.equal(options.headers['x-requested-with'],'OXINVO');
   assert.equal(options.headers['cf-connecting-ip'],undefined);
   assert.deepEqual(JSON.parse(options.body),{username:'admin'});
   return new Response('{"authenticated":true}',{headers:{'content-type':'application/json','set-cookie':'oxinvo_session=test; Secure; HttpOnly; SameSite=Strict'}});
  });
  const r=result();
  await handle({url:'/api/gateway?__oxinvo_route=auth%2Flogin',method:'POST',headers:{'content-type':'application/json',cookie:'oxinvo_session=test',
-  origin:'https://oxinvo.com','x-csrf-token':'example','cf-connecting-ip':'1.2.3.4'},body:{username:'admin'}},r);
+  origin:'https://oxinvo.com','x-requested-with':'OXINVO','x-csrf-token':'example','cf-connecting-ip':'1.2.3.4'},body:{username:'admin'}},r);
  assert.equal(r.code,200);assert.match(r.headers['Set-Cookie'][0],/Secure; HttpOnly; SameSite=Strict/);
 });
 test('Vercel API reports offline for Cloudflare errors and rejects non-API paths and oversized input',async()=>{

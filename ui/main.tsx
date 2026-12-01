@@ -123,7 +123,9 @@ function App() {
     setPending(true);
     setError('');
     try {
-      const nextSession = await api('/auth/login', 'POST', { username, password });
+      await api('/auth/login', 'POST', { username, password, rememberMe: false });
+      const nextSession = await api('/auth/status');
+      if (!nextSession.authenticated) throw new Error(t('Administrator session could not be verified.', 'Administrator sessiyası təsdiqlənmədi.'));
       setSession(nextSession);
       if (route.page === 'signin') location.hash = 'dashboard';
     } catch (err) {

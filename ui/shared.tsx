@@ -14,6 +14,7 @@ export async function api(path: string, method = 'GET', data?: unknown) {
   if (method !== 'GET') {
     headers['Content-Type'] = 'application/json';
     headers['X-CSRF-Token'] = csrf;
+    headers['X-Requested-With'] = 'OXINVO';
   }
   const r = await fetch('/api' + path, {
     method,

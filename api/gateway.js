@@ -8,7 +8,7 @@ function configuredOrigin(value) {
   return null;
 }
 const methods=new Set(['GET','HEAD','POST','PUT','DELETE','PATCH']);
-const inbound=['cookie','origin','content-type','x-csrf-token'];
+const inbound=['cookie','origin','content-type','x-requested-with','x-csrf-token'];
 const outbound=['content-type','retry-after','www-authenticate'];
 
 function offline(res) {
