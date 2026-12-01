@@ -7,26 +7,29 @@ export const defaults = ['BTCUSDT','ETHUSDT','SOLUSDT','BNBUSDT','XRPUSDT'];
 const positive = n => Number.isFinite(n) && n > 0;
 
 export function createMarket(fetcher=fetch) {
-  const state = { rest:'waiting', socket:'waiting', last:null, error:null };
+  const state = { rest:'waiting', socket:'waiting', last:null, error:null, usedWeight:null, weightAt:null, retryAt:null };
   const cache = new Map(), quotes = new Map(), active = new Map();
   let blocked = 0, socket, retry, heartbeat, failures = 0, stopped = false, preferred = 0;
   async function get(path, seconds = 15) {
-    if (blocked > Date.now()) throw new Error('Binance rate limit cooldown');
     const entry = cache.get(path);
     if (entry?.expires > Date.now()) return entry.data;
     if (active.has(path)) return active.get(path);
+    if (blocked > Date.now()) throw new Error('Binance rate limit cooldown');
     const request = (async () => {
       for (const index of [preferred,1-preferred]) {
         try {
           const response = await fetcher(rest[index] + '/api/v3/' + path,{signal:AbortSignal.timeout(7500)});
+          const used=response.headers.get('x-mbx-used-weight-1m');
+          if(used!==null&&/^\d+$/.test(used)){state.usedWeight=Number(used);state.weightAt=Date.now();}
           if ([418,429].includes(response.status)) {
             blocked = Date.now() + Math.max(60, Number(response.headers.get('retry-after')) || 0)*1000;
-            throw new Error('Binance HTTP ' + response.status);
+            state.retryAt=blocked;
+            throw new Error('Binance rate limit HTTP ' + response.status);
           }
           if (!response.ok) throw new Error('Binance HTTP ' + response.status);
           const data = await response.json();
           preferred=index;
-          Object.assign(state,{rest:'online',last:Date.now(),error:null});
+          Object.assign(state,{rest:'online',last:Date.now(),error:null,retryAt:null});
           if(cache.size>=500) cache.delete(cache.keys().next().value);
           cache.set(path,{data,expires:Date.now()+seconds*1000});
           return data;
@@ -111,6 +114,15 @@ export function createMarket(fetcher=fetch) {
     state, get, quote, candles, connect, overview,
     stop(){stopped=true; clearTimeout(retry); clearInterval(heartbeat); socket?.close();},
     pairs,
+    async longShortRatio(symbol){
+      if(!validSymbol(symbol))return null;
+      try{
+        const res=await fetcher('https://fapi.binance.com/futures/data/globalLongShortAccountRatio?'+new URLSearchParams({symbol,period:'15m',limit:'1'}),{signal:AbortSignal.timeout(4000)});
+        if(!res.ok)return null;
+        const row=(await res.json())?.[0], value=Number(row?.longShortRatio), at=row?.timestamp;
+        return row?.symbol===symbol&&positive(value)&&Number.isFinite(at)&&at<=Date.now()+5000&&Date.now()-at<45*60000?{value,at,period:'15m'}:null;
+      }catch{return null;}
+    },
     depth:symbol=>get('depth?symbol='+symbol+'&limit=10',5),
     async derivatives(symbol) {
       const ask=async(path,key)=>{

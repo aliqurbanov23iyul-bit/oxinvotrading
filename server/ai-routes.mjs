@@ -32,8 +32,9 @@ export function aiService({db,profile,key,analyze,queryNews,market:source,settin
       const {symbol,timeframe}=input, now=Date.now();
       const token=symbol.slice(0,-4), category={BTC:'Bitcoin',ETH:'Ethereum'}[token];
       const news=queryNews().filter(row=>row.at>=now-86400000&&row.at<=now&&
-        (row.category===category||row.title.toUpperCase().split(/[^A-Z0-9]+/).includes(token)))
-        .slice(0,8).map(row=>({title:row.title,source:row.source,at:row.at,sentiment:row.sentiment}));
+        (row.category===category||row.source==='Federal Reserve'||row.title.toUpperCase().split(/[^A-Z0-9]+/).includes(token)))
+        .slice(0,8).map(row=>({title:row.title,source:row.source,at:row.at,sentiment:row.sentiment,
+          excerpt:row.excerpt,reliability:row.reliability,impact:row.impact,url:row.url}));
       const [market,derivatives,quote]=await Promise.all([
         analyze(symbol,timeframe).catch(()=>({fresh:false,direction:'WAIT',reasons:['Binance məlumatı hazırda alınmır.']})),
         source.derivatives(symbol).catch(()=>null),

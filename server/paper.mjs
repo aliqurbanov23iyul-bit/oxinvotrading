@@ -27,7 +27,19 @@ export function statistics(trades,curve) {
     high=Math.max(high,row.equity);
     if(high>0) maxDrawdown=Math.max(maxDrawdown,(high-row.equity)/high*100);
   }
-  return {total:trades.length,wins:winners.length,losses:losers.length,net:sum(trades),winRate:trades.length?winners.length/trades.length*100:0,profitFactor:losers.length?sum(winners)/-sum(losers):null,maxDrawdown};
+  const net=sum(trades), planned=trades.flatMap(trade=>{
+    const risk=Math.abs(trade.entry-trade.stop), reward=Math.abs(trade.target-trade.entry);
+    return Number.isFinite(risk)&&risk>0&&Number.isFinite(reward)?[reward/risk]:[];
+  });
+  const outcomes=trades.reduce((counts,row)=>{
+    if(row.reason==='Stop Loss Hit')counts.stopLoss++;
+    else if(row.reason==='Take Profit Hit')counts.takeProfit++;
+    else counts.other++;
+    return counts;
+  },{takeProfit:0,stopLoss:0,other:0});
+  return {total:trades.length,wins:winners.length,losses:losers.length,net,winRate:trades.length?winners.length/trades.length*100:0,
+    profitFactor:losers.length?sum(winners)/-sum(losers):null,maxDrawdown,outcomes,
+    expectancy:trades.length?net/trades.length:null,averagePlannedRR:planned.length?planned.reduce((a,b)=>a+b,0)/planned.length:null};
 }
 export function paper(db,market,settings) {
   db.exec('CREATE TABLE IF NOT EXISTS paper_start (id INTEGER PRIMARY KEY CHECK(id=1), balance REAL NOT NULL)');

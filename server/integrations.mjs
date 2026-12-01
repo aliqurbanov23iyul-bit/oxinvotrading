@@ -4,7 +4,8 @@ import { telegramText } from './telegram-ui.mjs';
 const sources={
   CoinDesk:'https://www.coindesk.com/arc/outboundfeeds/rss/',
   Cointelegraph:'https://cointelegraph.com/rss',
-  Decrypt:'https://decrypt.co/feed'
+  Decrypt:'https://decrypt.co/feed',
+  'Federal Reserve':'https://www.federalreserve.gov/feeds/press_monetary.xml'
 };
 export const newsSources=Object.keys(sources);
 const positive=/\b(rally|surge|adoption|approved|approval|gains|record high|inflows)\b/i;
@@ -12,10 +13,14 @@ const negative=/\b(hack|exploit|crash|fraud|lawsuit|liquidations|outflows|falls|
 function decode(value) {
   return value.replace(/^<!\[CDATA\[|\]\]>$/g,'').replace(/&(?:amp|lt|gt|quot|apos|#39);/g,x=>({'&amp;':'&','&lt;':'<','&gt;':'>','&quot;':'"','&apos;':"'",'&#39;':"'"})[x]).trim();
 }
-export async function refreshNews(db,selected) {
+const normalizedHeadline=value=>value.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim();
+const plainSummary=value=>value.replace(/<[^>]*>/g,' ').replace(/\s+/g,' ').trim().slice(0,500);
+export async function refreshNews(db,selected,fetcher=fetch) {
   const add=db.prepare('INSERT OR IGNORE INTO news VALUES(?,?,?)');
+  const duplicate=db.prepare(`SELECT 1 FROM news WHERE json_extract(data,'$.headlineKey')=? OR lower(json_extract(data,'$.title'))=lower(?) LIMIT 1`);
   const feeds=await Promise.allSettled(selected.map(async name=>{
-    const res=await fetch(sources[name],{signal:AbortSignal.timeout(8500)});
+    if(!Object.hasOwn(sources,name))throw Error('Unknown news source');
+    const res=await fetcher(sources[name],{signal:AbortSignal.timeout(8500)});
     if(!res.ok) throw new Error('HTTP '+res.status);
     const xml=await res.text();
     if(!/<(?:rss|rdf:RDF)\b/i.test(xml)) throw new Error('Invalid RSS response');
@@ -24,10 +29,15 @@ export async function refreshNews(db,selected) {
       const title=field('title'), url=URL.parse(field('link')), time=Date.parse(field('pubDate'));
       if(!title||!url||url.protocol!=='https:'||!Number.isFinite(time)) continue;
       const category=[[/hack|exploit|breach/i,'Security incidents'],[/regulat|sec |legislation|law/i,'Regulation'],[/inflation|interest rate|federal reserve/i,'Macroeconomic news'],[/etf|institution|treasury/i,'Institutional investments'],[/exchange|binance|coinbase/i,'Exchange news'],[/bitcoin|\bbtc\b/i,'Bitcoin'],[/ethereum|\beth\b/i,'Ethereum']].find(([pattern])=>pattern.test(title))?.[1]||'Altcoins';
+      if(time>Date.now()+5*60000||time<Date.now()-30*86400000)continue;
+      const excerpt=plainSummary(field('description'));
+      const headlineKey=normalizedHeadline(title);
       const sentiment=positive.test(title)===negative.test(title)?0:positive.test(title)?1:-1;
-      if(!db.prepare("SELECT 1 FROM news WHERE lower(json_extract(data,'$.title'))=lower(?) LIMIT 1").get(title)) {
+      const reliability=name==='Federal Reserve'?'primary':'publisher';
+      const impact=category==='Macroeconomic news'||category==='Regulation'||category==='Security incidents'||reliability==='primary'?'monitor':'context';
+      if(headlineKey&&!duplicate.get(headlineKey,title)) {
         url.hash=''; url.search='';
-        add.run(url.href,time,JSON.stringify({title,source:name,category,sentiment}));
+        add.run(url.href,time,JSON.stringify({title,source:name,category:reliability==='primary'?'Macroeconomic news':category,sentiment,excerpt,headlineKey,reliability,impact}));
       }
     }
     return name;
@@ -154,4 +164,3 @@ export function telegram(db,config,settings,commands,{fetcher=fetch,callback,com
     }
   };
 }
-
