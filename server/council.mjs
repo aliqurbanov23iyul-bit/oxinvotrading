@@ -3,6 +3,7 @@ import {mkdirSync,readFileSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {z} from 'zod';
 import {transaction} from './db.mjs';
+import {decodeNote,noteFormat} from './ai-note.mjs';
 import {providers,modelId,freeRouter,safeCount,summarizeCatalog} from './ai-catalog.mjs';
 import {modes,roles,roleRules,debate,riskGate,selectMode} from './ai-review.mjs';
 export {roles} from './ai-review.mjs';
@@ -53,7 +54,7 @@ function vault(profile,configuredKey) {
   };
 }
 const windowStart=now=>new Date(now).toISOString().slice(0,10);
-const asText=value=>typeof value==='string'?value.trim().slice(0,3200):'';
+
 const localFallback={
   bull:context=>context.market?.direction==='LONG'?'Yüksəliş ssenarisini trend dəlilləri dəstəkləyir.':'Yüksəliş ssenarisi təsdiqlənməyib.',
   bear:context=>context.market?.direction==='SHORT'?'Eniş ssenarisini trend dəlilləri dəstəkləyir.':'Eniş ssenarisi təsdiqlənməyib.',
@@ -95,6 +96,7 @@ export function createCouncil(db,{profile,key,fetcher=fetch,now=Date.now}={}) {
   const warming=new Map(), inflight=new Set();
   const addEvent=db.prepare('INSERT INTO ai_events(model_id,provider,model,role,at,ms,status,input,output,cost) VALUES (?,?,?,?,?,?,?,?,?,?)');
   const recent=db.prepare('SELECT count(*) n FROM ai_events WHERE model_id=? AND at>?');
+  const providerRecent=db.prepare('SELECT count(*) n FROM ai_events WHERE provider=? AND at>=?');
   const externalReady=model=>model.provider==='openrouter'&&freeRouter.test(model.model)&&Boolean(getKey.get('openrouter'));
   const canRun=model=>Boolean(model.enabled)&&model.cooldown<=now()&&model.used<model.daily_limit&&(model.provider==='ollama'||externalReady(model));
 
@@ -103,6 +105,7 @@ export function createCouncil(db,{profile,key,fetcher=fetch,now=Date.now}={}) {
       const day=windowStart(now());
       const current=db.prepare('SELECT enabled,daily_limit,cooldown FROM ai_models WHERE id=?').get(model.id);
       if(!current?.enabled||current.cooldown>now()||(used.get(model.id,day)?.count??0)>=current.daily_limit||recent.get(model.id,now()-60000).n>=12)return false;
+      if(model.provider==='openrouter'&&(providerRecent.get('openrouter',now()-60000).n>=18||providerRecent.get('openrouter',Date.parse(day)).n>=48))return false;
       increment.run(model.id,day);
       return true;
     });
@@ -128,7 +131,7 @@ export function createCouncil(db,{profile,key,fetcher=fetch,now=Date.now}={}) {
     return tags.items.some(item=>(item.name===model.model||item.model===model.model)&&
       !item.remote_host&&!item.remote_model&&typeof item.digest==='string'&&item.size>0);
   }
-  async function invoke(model,messages,deadline,role,budget) {
+  async function invoke(model,messages,deadline,role,budget,reference) {
     const headers={'Content-Type':'application/json'};
     let endpoint,payload;
     if(model.provider==='openrouter') {
@@ -142,7 +145,8 @@ export function createCouncil(db,{profile,key,fetcher=fetch,now=Date.now}={}) {
     } else {
       if(model.provider!=='ollama'||inflight.has(model.id)||!await installed(model,deadline))return '';
       endpoint=localUrl+'/api/chat';
-      payload={model:model.model,messages,stream:false,keep_alive:"2m",options:{num_ctx:4096,num_predict:80,temperature:0.2}};
+      const jsonMessages=messages.map((message,i)=>i===0?{...message,content:message.content+' Return a JSON object with one field: text.'}:message);
+      payload={model:model.model,messages:jsonMessages,format:noteFormat,stream:false,keep_alive:'4m',options:{num_ctx:4096,num_predict:160,temperature:0}};
     }
     if(deadline<=now()||budget.left<=0||inflight.has(model.id)||!take(model))return '';
     budget.left--;inflight.add(model.id);
@@ -153,9 +157,12 @@ export function createCouncil(db,{profile,key,fetcher=fetch,now=Date.now}={}) {
       input=safeCount(result.usage?.prompt_tokens??result.prompt_eval_count);
       output=safeCount(result.usage?.completion_tokens??result.eval_count);
       cost=model.provider==='ollama'?0:result.usage?.cost===0?0:null;
-      const message=asText(model.provider==='openrouter'?result.choices?.[0]?.message?.content:result.message?.content);
-      if(message&&!/[\p{N}]/u.test(message)){state='ok';return message;}
-      state='rejected';return '';
+      const content=model.provider==='openrouter'?result.choices?.[0]?.message?.content:result.message?.content;
+      const decoded=decodeNote(content,{...reference,structured:model.provider==='ollama'});
+      state=decoded.status==='ok'?'ok':result.done_reason==='length'||result.choices?.[0]?.finish_reason==='length'?'truncated':decoded.status;
+      const routed=typeof result.model==='string'&&modelId.test(result.model)?result.model:model.model;
+      if(state==='ok')return {text:decoded.text,model:routed};
+      return '';
     }catch(error){state=error.status===429?'rate_limit':error.status===401||error.status===403?'auth':error.name==='TimeoutError'?'timeout':'error';throw error;}
     finally {inflight.delete(model.id);addEvent.run(model.id,model.provider,model.model,role,start,now()-start,state,input,output,cost);}
 
@@ -180,8 +187,8 @@ export function createCouncil(db,{profile,key,fetcher=fetch,now=Date.now}={}) {
         if(budget.left<=0||attempts>=3)break;
         try {
           attempts++;
-          const output=await invoke(model,input,deadline,role,budget);
-          if(output)return {role,label:roles[role],source:model.provider,model:model.model,modelId:model.id,stance:riskGate(context.market).direction,text:output};
+          const output=await invoke(model,input,deadline,role,budget,{symbol,timeframe});
+          if(output)return {role,label:roles[role],source:model.provider,model:output.model,configuredModel:model.model,modelId:model.id,stance:riskGate(context.market).direction,text:output.text};
         }catch(error){
           if(error.status===401||error.status===403)cool.run(now()+300000,model.id);
           else if(error.status===429)cool.run(now()+Math.min(error.retry,86400000),model.id);
@@ -253,7 +260,7 @@ export function createCouncil(db,{profile,key,fetcher=fetch,now=Date.now}={}) {
       if(provider!=='ollama'&&!encoded)return {state:'unconfigured',models:[]};
       let result;
       try{
-        const headers=encoded?{Authorization:'Bearer '+secrets.open(encoded)}:{};
+        const headers=encoded?(info.keyHeader?{[info.keyHeader]:secrets.open(encoded)}:{Authorization:'Bearer '+secrets.open(encoded)}):{};
         const deadline=now()+8000;
         const payload=await request(info.url,{headers},deadline);
         const catalog=provider==='openrouter'?await request('https://openrouter.ai/api/v1/models',{},deadline).catch(()=>({data:[]})):null;

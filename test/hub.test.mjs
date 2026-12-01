@@ -99,7 +99,7 @@ test('Ollama returns a local model explanation and rejects invented numerical le
  const c=createCouncil(db,{fetcher:async(url)=>{
    if(url.endsWith('/api/tags'))return response({models:[{name:installed,digest:'local',size:1024}]});
    assert.match(url,/^http:\/\/127\.0\.0\.1:11434\/api\/chat$/);
-   return response({message:{content}});
+   return response({message:{content:JSON.stringify({text:content})}});
  }});
  c.saveModel({provider:'ollama',model:installed,enabled:true,priority:1,limit:2});
  assert.equal((await c.counsel('FAST',context)).conclusion.model,installed);

@@ -90,3 +90,26 @@ test('Telegram sends reports and an ordinary question to the same AI API service
  assert.equal(calls[0].timeframe,'1h');
  assert.equal(calls[1].symbol,'ETHUSDT');
 });
+
+test('Structured note accepts known symbol and indicator references, rejects fabricated prices and malformed JSON',async()=>{
+ const {decodeNote}=await import('../server/ai-note.mjs');
+ const ctx={symbol:'BTCUSDT',timeframe:'15m',structured:true};
+ assert.equal(decodeNote('{"text":"BTCUSDT 15m EMA 200 follows momentum."}',ctx).status,'ok');
+ assert.equal(decodeNote('{"text":"Buy at 999 USDT."}',ctx).status,'ungrounded_number');
+ assert.equal(decodeNote('{"text":"unfinished',ctx).status,'invalid_json');
+ assert.equal(decodeNote('{"text":"A note","target":999}',ctx).status,'invalid_schema');
+});
+
+test('Gemini probes its model endpoint without publishing the stored key',async t=>{
+ const db=database(':memory:');t.after(()=>db.close());
+ const c=createCouncil(db,{key:'0'.repeat(64),fetcher:async(url,opts)=>{
+  assert.match(url,/generativelanguage\.googleapis\.com\/v1beta\/models/);
+  assert.equal(opts.headers['x-goog-api-key'],secret);
+  assert.equal(opts.headers.Authorization,undefined);
+  return json({models:[{name:'models/gemini-test',inputTokenLimit:4096}]});
+ }});
+ c.setKey({provider:'gemini',key:secret});
+ assert.throws(()=>c.saveModel(model('gemini-test','gemini')),/billing approval/);
+ assert.deepEqual((await c.probe({provider:'gemini'})).models,[{id:'gemini-test',prompt:null,completion:null,context:4096}]);
+ assert.equal(JSON.stringify(c.config()).includes(secret),false);
+});
