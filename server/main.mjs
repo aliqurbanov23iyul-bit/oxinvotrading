@@ -177,6 +177,13 @@ export function createApp({dbPath=resolve(root,'data/oxinvo.sqlite'),overrides={
     const ok=db.prepare('SELECT 1 AS ok').get().ok===1;
     res.status(ok?200:503).json({status:ok?'online':'offline'});
   });
+  app.get('/api/public/markets',async(_req,res)=>{
+    try{
+      const result=await market.overview();
+      res.set('Cache-Control','public, max-age=10');
+      return res.json({rows:result.rows.filter(q=>[q.price,q.change,q.volume,q.time].every(Number.isFinite)).slice(0,14)});
+    }catch{return res.status(503).json({error:'Live Binance feed unavailable'});}
+  });
   auth(app,db,cfg);
   const route=(method,path,handler)=>app[method]('/api'+path,async(req,res,next)=>{
     try {res.json(await handler(req));} catch(error) {if(error.code?.startsWith('ERR_SQLITE')) return next(error);res.status(serviceError(error)).json({error:error.message});}
@@ -214,6 +221,7 @@ export function createApp({dbPath=resolve(root,'data/oxinvo.sqlite'),overrides={
   route('get','/signals',reads);
   route('post','/signals/:id/cancel',req=>({ok:Boolean(db.prepare("UPDATE signals SET status='Cancelled' WHERE id=? AND status IN ('Pending','Active','TP1 Hit','TP2 Hit')").run(id(req.params.id)).changes)}));
   route('get','/paper',()=>trading.snapshot());
+  route('post','/paper/start',req=>trading.start(req.body?.balance));
   route('post','/paper',async req=>{
     const {symbol,direction,stop,target}=validated(paperOrder,req.body,'Invalid simulation order');
     const result=await trading.open(symbol,direction,stop,target);

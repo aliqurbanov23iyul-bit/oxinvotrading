@@ -18,6 +18,7 @@ export function localKeyRequest(req) {
 export function aiService({db,profile,key,analyze,queryNews,market:source,settings}) {
   const engine=createCouncil(db,{profile,key});
   let running=false;
+  let activity=null;
   const signalHistory=db.prepare('SELECT status,count(*) count FROM signals WHERE symbol=? AND at>=? GROUP BY status LIMIT 12');
   const backtests=db.prepare(`SELECT at,json_object('winRate',json_extract(data,'$.winRate'),
     'trades',json_extract(data,'$.total'),'profitFactor',json_extract(data,'$.profitFactor'),
@@ -51,7 +52,11 @@ export function aiService({db,profile,key,analyze,queryNews,market:source,settin
         localRisk:{paper:positions.get(symbol),paperSize,history,backtests:tested}});
     }finally{running=false;}
   }
-  return {engine,report:(input,lang)=>run(input,context=>engine.counsel(input.mode,context),lang),
+  return {engine,progress:()=>activity,report:(input,lang)=>run(input,async context=>{
+    activity={symbol:input.symbol,timeframe:input.timeframe,running:true,roles:Object.create(null)};
+    try{return await engine.counsel(input.mode,{...context,onProgress:(role,stage)=>{activity.roles[role]=stage;}});}
+    finally{activity.running=false;}
+  },lang),
     chat:(input,lang)=>run(input,context=>engine.chat(context,input.messages),lang)};
 }
 
@@ -60,6 +65,7 @@ export function aiRoutes({service,route,setEnabled,settings}) {
   route('get','/ai/config',()=>engine.config());
   route('get','/ai/catalog',()=>engine.catalog());
   route('get','/ai/metrics',()=>engine.metrics());
+  route('get','/ai/progress',()=>service.progress());
   route('post','/ai/probe',req=>engine.probe(req.body));
   route('put','/ai/model',req=>engine.saveModel(req.body??{}));
   route('post','/ai/warm',req=>engine.warm(req.body));

@@ -66,6 +66,26 @@ test('HTTP health response, same-origin SPA and private paths',async t=>{
   assert.equal(home.status,200);assert.match(home.text,/OXINVO/);assert.match(home.head,/content-security-policy:/i);
   assert.doesNotMatch(home.head,/upgrade-insecure-requests/i);
 });
+test('Virtual starting balance is optional and preserves existing account history',async t=>{
+  const x=openApp();t.after(()=>x.close());
+  const anonymous=await request(x.app,'/api/paper/start',{method:'POST',body:{balance:100},headers:{origin}});
+  assert.equal(anonymous.status,401);
+  const db=database(':memory:');t.after(()=>db.close());
+  const account=paper(db,{quote:async()=>({price:100})},()=>({fee:.001,slippage:0,risk:.01,dailyLoss:1.5}));
+  db.prepare('INSERT INTO equity(at,balance,equity) VALUES(?,?,?)').run(42,30,30);
+  assert.equal((await account.snapshot()).balance,30);
+  assert.throws(()=>account.start(2.001),/Invalid virtual starting balance/);
+  assert.deepEqual(account.start(125.75),{balance:125.75});
+  const state=await account.snapshot();
+  assert.equal(state.canChooseStartingBalance,false);
+  assert.equal(state.equityCurve.find(point=>point.at===42)?.equity,30);
+  assert.throws(()=>account.start(100),/existing virtual trading history/);
+  const oldDb=database(':memory:');t.after(()=>oldDb.close());
+  const oldAccount=paper(oldDb,{quote:async()=>({price:100})},()=>({fee:.001,slippage:0,risk:.01,dailyLoss:1.5}));
+  await oldAccount.open('BTCUSDT','LONG',95,110);
+  assert.throws(()=>oldAccount.start(100),/existing virtual trading history/);
+  assert.equal((await oldAccount.snapshot()).open.length,1);
+});
 test('Authentication, origin and CSRF, session expiration, logout and cookie scopes',async t=>{
   const x=openApp();t.after(()=>x.close());
   const attempt={method:'POST',body:{username:'test-admin',password:'wrong'},headers:{origin}};

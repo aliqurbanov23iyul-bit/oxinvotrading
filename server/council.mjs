@@ -284,7 +284,12 @@ export function createCouncil(db,{profile,key,fetcher=fetch,now=Date.now}={}) {
       if(!modes.includes(requested))throw Error('Invalid AI mode');
       const mode=selectMode(requested,context.market,models().filter(model=>canRun(model)&&externalReady(model)).length);
       const deadline=now()+44000, budget={left:mode==='FAST'?2:mode==='SMART'?4:12};
-      const {notes,conclusion}=await debate(mode,(role,peers,until,options)=>run(role,context,peers,until,{...options,budget,lang:context.lang}),deadline);
+      const {notes,conclusion}=await debate(mode,async(role,peers,until,options)=>{
+        context.onProgress?.(role,'running');
+        const note=await run(role,context,peers,until,{...options,budget,lang:context.lang});
+        context.onProgress?.(role,note.source==='local'?'local':'done');
+        return note;
+      },deadline);
       const decision=riskGate(context.market);
       const market={...context.market,direction:decision.direction};
       const report={mode,requested,decision:{...decision,...context.localRisk},market,symbol:context.symbol,timeframe:context.timeframe,news:context.news,notes,conclusion,created:now()};

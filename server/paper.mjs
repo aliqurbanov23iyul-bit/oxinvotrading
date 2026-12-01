@@ -30,6 +30,10 @@ export function statistics(trades,curve) {
   return {total:trades.length,wins:winners.length,losses:losers.length,net:sum(trades),winRate:trades.length?winners.length/trades.length*100:0,profitFactor:losers.length?sum(winners)/-sum(losers):null,maxDrawdown};
 }
 export function paper(db,market,settings) {
+  db.exec('CREATE TABLE IF NOT EXISTS paper_start (id INTEGER PRIMARY KEY CHECK(id=1), balance REAL NOT NULL)');
+  const hasStart=db.prepare('SELECT 1 FROM paper_start WHERE id=1');
+  const hasTrades=db.prepare('SELECT 1 FROM positions LIMIT 1');
+  const canChooseStartingBalance=()=>!hasStart.get()&&!hasTrades.get();
   const balance=()=>db.prepare('SELECT balance FROM account WHERE id=1').get().balance;
   const openPositions=()=>db.prepare('SELECT * FROM positions WHERE closed IS NULL ORDER BY id').all();
   const history=()=>db.prepare('SELECT * FROM positions WHERE closed IS NOT NULL ORDER BY closed DESC').all();
@@ -46,7 +50,7 @@ export function paper(db,market,settings) {
     const equity=missing?null:cash+reserved+open.reduce((n,x)=>n+x.unrealized,0);
     if(record&&equity!==null) db.prepare('INSERT INTO equity(at,balance,equity) VALUES(?,?,?)').run(Date.now(),cash,equity);
     const trades=history(), equityCurve=curve();
-    return {balance:cash,equity,open,trades,equityCurve,dailyPnl:dailyPnl(),...statistics(trades,equityCurve)};
+    return {balance:cash,equity,open,trades,equityCurve,canChooseStartingBalance:canChooseStartingBalance(),dailyPnl:dailyPnl(),...statistics(trades,equityCurve)};
   }
   function closeAt(id,price,reason) {
     const {fee,slippage}=settings();
@@ -61,6 +65,16 @@ export function paper(db,market,settings) {
   }
   return {
     snapshot,
+    start(amount){
+      if(typeof amount!=='number'||!Number.isFinite(amount)||amount<1||amount>1000000||Math.abs(amount*100-Math.round(amount*100))>0.000001)throw Error('Invalid virtual starting balance');
+      return transaction(db,()=>{
+        if(!canChooseStartingBalance())throw Error('An existing virtual trading history or starting balance must be preserved');
+        db.prepare('INSERT INTO paper_start VALUES(1,?)').run(amount);
+        db.prepare('UPDATE account SET balance=? WHERE id=1').run(amount);
+        db.prepare('INSERT INTO equity(at,balance,equity) VALUES(?,?,?)').run(Date.now(),amount,amount);
+        return {balance:amount};
+      });
+    },
     async open(symbol,direction,stop,target) {
       const quote=await market.quote(symbol);
       const {risk,dailyLoss,fee,slippage}=settings();
