@@ -145,15 +145,15 @@ export function createCouncil(db,{profile,key,fetcher=fetch,now=Date.now}={}) {
     } else {
       if(model.provider!=='ollama'||inflight.has(model.id)||!await installed(model,deadline))return '';
       endpoint=localUrl+'/api/chat';
-      const jsonMessages=messages.map((message,i)=>i===0?{...message,content:message.content+' Return a JSON object with one field: text.'}:message);
-      payload={model:model.model,messages:jsonMessages,format:noteFormat,stream:false,keep_alive:'4m',options:{num_ctx:4096,num_predict:160,temperature:0}};
+      const jsonMessages=messages.map((message,i)=>i===0?{...message,content:message.content+' Return one JSON object with a single text field. Write at most two short sentences, maximum 220 characters.'}:message);
+      payload={model:model.model,messages:jsonMessages,format:noteFormat,stream:false,keep_alive:'4m',options:{num_ctx:4096,num_predict:256,temperature:0}};
     }
     if(deadline<=now()||budget.left<=0||inflight.has(model.id)||!take(model))return '';
     budget.left--;inflight.add(model.id);
     const start=now();
     let state='error', input=null, output=null, cost=null;
     try {
-      const result=await request(endpoint,{method:'POST',headers,body:JSON.stringify(payload)},deadline,model.provider==='ollama'?18000:6500);
+      const result=await request(endpoint,{method:'POST',headers,body:JSON.stringify(payload)},deadline,model.provider==='ollama'?18000:10500);
       input=safeCount(result.usage?.prompt_tokens??result.prompt_eval_count);
       output=safeCount(result.usage?.completion_tokens??result.eval_count);
       cost=model.provider==='ollama'?0:result.usage?.cost===0?0:null;
@@ -163,7 +163,7 @@ export function createCouncil(db,{profile,key,fetcher=fetch,now=Date.now}={}) {
       const routed=typeof result.model==='string'&&modelId.test(result.model)?result.model:model.model;
       if(state==='ok')return {text:decoded.text,model:routed};
       return '';
-    }catch(error){state=error.status===429?'rate_limit':error.status===401||error.status===403?'auth':error.name==='TimeoutError'?'timeout':'error';throw error;}
+    }catch(error){state=error.status===429?'rate_limit':error.status===401||error.status===403?'auth':error.name==='TimeoutError'?'timeout':Number.isInteger(error.status)?'http_'+error.status:'error';throw error;}
     finally {inflight.delete(model.id);addEvent.run(model.id,model.provider,model.model,role,start,now()-start,state,input,output,cost);}
 
   }
