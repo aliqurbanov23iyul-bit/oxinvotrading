@@ -62,7 +62,7 @@ export function createApp({dbPath=resolve(root,'data/oxinvo.sqlite'),overrides={
   const snapshots=()=>json(db.prepare('SELECT * FROM snapshots ORDER BY symbol').all());
   const status=()=>({database:db.prepare('PRAGMA quick_check(1)').get().quick_check,market:market.state,telegram:bot.state,scanner,
     analysis:'OXINVO AI',news,fear,now:Date.now(),pid:process.pid});
-  async function analyze(symbol,timeframe,withExplanation=false,knownQuote=null) {
+  async function analyze(symbol,timeframe,withExplanation=false,knownQuote=null,withStructure=false) {
     const [bars,confirm,quote]=await Promise.all([market.candles(symbol,timeframe),market.candles(symbol,higherFrame(timeframe)),knownQuote??(withExplanation?market.quote(symbol).catch(()=>null):null)]);
     const topic={BTCUSDT:'Bitcoin',ETHUSDT:'Ethereum'}[symbol];
     const base=symbol.slice(0,-4);
@@ -71,7 +71,7 @@ export function createApp({dbPath=resolve(root,'data/oxinvo.sqlite'),overrides={
       (row.category===topic||row.title.toUpperCase().split(/[^A-Z0-9]+/).includes(base)));
     const sentiment=related.length?related.reduce((n,x)=>n+x.sentiment,0)/related.length:0;
     const result={...assess(bars,confirm,timeframe,{minimum:settings().minimum,sentiment,newsCount:related.length}),symbol,quoteAt:quote?.time??null,quotePrice:quote?.price??null};
-    if(withExplanation)result.structure=structureTools(bars);
+    if(withExplanation||withStructure)result.structure=structureTools(bars);
     Object.assign(result,await explain(withExplanation?settings().provider:'local',result,cfg));
     db.prepare('INSERT INTO analyses(symbol,at,data) VALUES(?,?,?)').run(symbol,result.at,JSON.stringify(result));
     return result;
@@ -133,13 +133,14 @@ export function createApp({dbPath=resolve(root,'data/oxinvo.sqlite'),overrides={
     try {
       await trading.track();
       const active=json(db.prepare("SELECT * FROM signals WHERE status IN ('Pending','Active','TP1 Hit','TP2 Hit')").all());
-      const update=db.prepare('UPDATE signals SET status=? WHERE id=? AND status=?');
+      const update=db.prepare('UPDATE signals SET status=?,data=? WHERE id=? AND status=?');
       for(const row of active) {
         let next=row.status;
         if(Date.now()>=row.expires) {
           next='Expired';
-          const data={...row,finalResult:row.status.startsWith('TP')?row.status:'Expired'};
-          db.prepare('UPDATE signals SET status=?,data=? WHERE id=? AND status=?').run(next,JSON.stringify(data),row.id,row.status);
+          const data={...row,finalResult:row.status.startsWith('TP')?row.status:'Expired',
+            expiryReason:row.status==='Pending'?'entry_not_observed':'target_not_completed'};
+          update.run(next,JSON.stringify(data),row.id,row.status);
           continue;
         }
         const quote=await market.quote(row.symbol).catch(()=>null);
@@ -153,7 +154,9 @@ export function createApp({dbPath=resolve(root,'data/oxinvo.sqlite'),overrides={
           const prior=Number(row.status[2])||0;
           if(hit>prior) next='TP'+hit+' Hit';
         }
-        if(next!==row.status&&update.run(next,row.id,row.status).changes&&['TP3 Hit','Stop Loss Hit'].includes(next)&&
+        const observed=next==='Active'?{entryObservedAt:quote.time,entryObservedPrice:price}:
+          {outcomeObservedAt:quote.time,outcomeObservedPrice:price};
+        if(next!==row.status&&update.run(next,JSON.stringify({...row,...observed}),row.id,row.status).changes&&['TP3 Hit','Stop Loss Hit'].includes(next)&&
           row.score>=Math.max(80,settings().minimum)&&settings().enabled&&settings().notifications.signals) {
           void bot.notify('signal:'+row.id+':'+next,lang=>row.symbol+' '+row.direction+' · '+
             (lang==='en'?next:next==='TP3 Hit'?'Üçüncü hədəfə çatdı':'Stop səviyyəsinə çatdı')+' · '+fmt(price));

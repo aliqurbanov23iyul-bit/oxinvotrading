@@ -36,7 +36,7 @@ export function aiService({db,profile,key,analyze,queryNews,market:source,settin
         .slice(0,8).map(row=>({title:row.title,source:row.source,at:row.at,sentiment:row.sentiment,
           excerpt:row.excerpt,reliability:row.reliability,impact:row.impact,url:row.url}));
       const [market,derivatives,quote]=await Promise.all([
-        analyze(symbol,timeframe).catch(()=>({fresh:false,direction:'WAIT',reasons:['Binance məlumatı hazırda alınmır.']})),
+        analyze(symbol,timeframe,false,null,true).catch(()=>({fresh:false,direction:'WAIT',reasons:['Binance məlumatı hazırda alınmır.']})),
         source.derivatives(symbol).catch(()=>null),
         source.quote(symbol).catch(()=>null)
       ]);
@@ -49,7 +49,9 @@ export function aiService({db,profile,key,analyze,queryNews,market:source,settin
       const history=signalHistory.all(symbol,now-30*86400000);
       const tested=backtests.all(symbol).map(row=>({at:row.at,metrics:row.metrics?JSON.parse(row.metrics):null}));
       return await action({symbol,timeframe,market,news,lang,
-        tools:{derivatives,indicators:market.values,sentiment:market.news,signals:history,backtests:tested.slice(0,1)},
+        tools:{derivatives,indicators:market.values,sentiment:market.news,signals:history,backtests:tested.slice(0,1),
+          structure:market.structure?{bias:market.structure.bias,asOf:market.structure.asOf,
+            breaks:market.structure.breaks.slice(-2),liquidityZones:market.structure.liquidityZones.slice(-4)}:null},
         localRisk:{paper:positions.get(symbol),paperSize,history,backtests:tested}});
     }finally{running=false;}
   }
